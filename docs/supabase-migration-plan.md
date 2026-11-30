@@ -87,7 +87,7 @@ simplefood/                     one git repo (new), GitHub
 - **Admin to Edge Function `admin-users`**, for blocking and unblocking accounts (needs the Auth admin API).
 - **Supabase Auth to Mailgun SMTP**, for signup confirmation, password reset and email change.
 
-**Regions:** Supabase `eu-central-1` (Frankfurt) and Vercel functions in `fra1`.
+**Regions:** Supabase `eu-west-1` (Ireland; the project was created there, and a region can't be changed afterwards) and Vercel functions in `dub1` (Dublin), next to the database.
 
 ## Decisions
 
@@ -140,7 +140,7 @@ simplefood/                     one git repo (new), GitHub
   - product descriptions
   - the HTML section fields
 - **S12 Section data:**
-  - **Database check:** `page_section.data` gets a `pg_jsonschema` CHECK. A single function, `section_data_schema(type)`, returns one schema per type, ported from `api/src/content/entities/section-data.ts`.
+  - **Database check:** `page_section.data` is validated with `pg_jsonschema` on every write. A single function, `private.section_data_schema(type)`, returns one schema per type, ported from `api/src/content/entities/section-data.ts`. *(Built as a `BEFORE INSERT/UPDATE` trigger, not a CHECK: it refuses with SQLSTATE 23514 and the failing field in DETAIL, which the admin can show; a CHECK only names itself.)*
   - **Admin:** the forms keep their own validation.
   - **References:** they stay ids in jsonb, resolved in `get_page`.
 - **S13 Blog excerpts:**
@@ -248,13 +248,26 @@ These are the editor and admin rights of Nest decision D6, unchanged.
 
    The generated-types check comes in phase 1.
 9. **Remote project:**
-   - In the Supabase dashboard, create a new project: Free plan, region `eu-central-1`. Keep the database password in a password manager, not in `info/`.
+   - In the Supabase dashboard, create a new project: Free plan. Keep the database password in a password manager, not in `info/`.
    - `npx supabase login`, then `npx supabase link --project-ref <ref>`. Nothing is pushed yet.
 10. **Done when:**
     - the local stack starts, and `npm run db:test` passes
     - the repo has no nested `.git` and no secrets
     - CI is green on GitHub
     - the remote project is linked
+
+- ✅ **Done (2026-11-24):**
+  - **Repo:** `kozyr-dev/simplefood-supabase`, **public** (the user's choice: a learning project). It includes `api/docs/backend-migration-plan.md` with the VPS inventory.
+  - **Copy cleaned up:** the nested repos and the VPS workflows removed; the admin moved to `admin/`.
+  - **Root files:** `.gitignore`, `.nvmrc` and `package.json` (Supabase CLI 3.2.0 pinned).
+  - **Local stack:** `project_id = "simplefood-supabase"`, Postgres 17.12; the pgTAP smoke test passes.
+  - **CI:** `db`, `frontend` and `admin` jobs, green.
+  - **Remote project:** `simplefood` (`tgwshauhfpvkeunwxfty`), Free plan, **eu-west-1**, Postgres 17.12.0; linked, with no migrations yet.
+  - **MCP:** the Supabase server in `.mcp.json` (project scope, `read_only=true`, docs, database, debugging, development and functions).
+  - **Deviations:**
+    - The project's region is eu-west-1, not Frankfurt, so Vercel uses `dub1`.
+    - The repo is public, not private.
+  - **Carried over:** CLI 3.3.0 is available (bump the pin when convenient); delete `frontend/.next/` (an old VPS build that causes a Jest haste warning locally).
 
 ### 1. Schema
 
@@ -274,6 +287,56 @@ These are the editor and admin rights of Nest decision D6, unchanged.
 6. Generate types into `frontend/src/shared/api/database.types.ts` and `admin/src/database.types.ts`.
 7. **Done when:** `supabase db reset` runs clean, and the pgTAP schema tests cover the checks (bad section data, a delivery order without an address, a mismatched `line_total`).
 
+- ✅ **Done (2026-11-30)**, implemented by Claude at the user's request:
+  - **Migrations** (`supabase/migrations/2026113010xxxx_*.sql`, 9 files):
+    - `extensions_and_private_schema`: `moddatetime`, `pg_jsonschema` and the schema `private`
+    - one migration each for `media`, `catalog`, `settings_and_menus`, `blog`, `pages_and_sections`, `profiles`, `orders` and `contact`
+    - same tables, enums, checks and index names as the TypeORM migrations, with the changes under "Data model changes"
+  - **Section data:** `private.section_data_schema(type)` holds the 10 JSON Schemas, and the trigger `validate_data` calls `private.validate_page_section_data()` (S12). Optional keys accept `null` as well as a missing key: `@IsOptional()` did, and react-admin sends `null` for a cleared field. Errors read like `"red" does not match "^#[0-9a-fA-F]{6}$"`.
+  - **Profiles:**
+    - `public.profiles` (`name`, `phone`, `address`, `role`, plus read-only copies of `email`, `email_confirmed_at` and `banned_until`)
+    - `private.handle_new_user()` on `auth.users` insert. The name comes from the sign-up metadata, trimmed; otherwise from the email's local part; otherwise "Користувач".
+    - `private.sync_profile_from_auth()` on email, confirmation or ban changes
+    - Verified through the real local Auth API: sign-up, ban, email change and delete.
+  - **`updated_at`:** `extensions.moddatetime` on all 14 tables that have it.
+  - **`seed.sql`:** settings, three menus, 3 categories, 6 products (one unavailable), blog posts (published and draft), pages `home`, `about` and `delivery` (a draft) with sections of 7 types, and two contact messages. No accounts yet (phase 2).
+  - **Tests** (`supabase/tests/database/001`–`004`, 66 assertions, pass with and without the seed):
+    - the table list
+    - RLS on everywhere
+    - enums and foreign keys
+    - every check
+    - generated order numbers
+    - `on delete` behaviour
+    - `updated_at`
+    - every section type, valid and invalid, also as role `authenticated`
+    - profile creation and sync
+  - **Types:**
+    - `npm run db:types` runs `scripts/db-types.mjs`: `supabase gen types`, formatted with each package's Prettier config, into `frontend/src/shared/api/database.types.ts` and `admin/src/database.types.ts`.
+    - CI checks they're current, and runs `supabase db lint --fail-on warning`.
+  - **Deviations:**
+    - **RLS is enabled in phase 1,** not phase 3; tables are deny-all until the policies exist.
+    - **DTO-only rules became database checks,** because the admin and the profile form now write straight to the tables:
+      - slugs (`^[a-z0-9]+(-[a-z0-9]+)*$`)
+      - non-empty names and titles
+      - price, weight, calories and position limits
+      - menu-item links (no `javascript:`/`data:`/`vbscript:`) and class names
+      - https-only social URLs
+      - blog text 1–100 000 characters
+      - media `folder`
+      - `PHONE_PATTERN` on profiles and orders
+    - **Indexes:**
+      - foreign-key indexes added (`product.image_id`, the `seo_share_image_id` columns, `blog_post.image_id`)
+      - the redundant `product_id` / `blog_post_id` indexes on the link tables dropped (the primary key covers them)
+      - `IDX_menu_item_menu` and `IDX_page_section_page` now include `position`
+    - **`citext`** isn't used (`profiles.email` is a plain copy; Auth owns uniqueness).
+    - **The helper functions are `stable`,** not `immutable`: `jsonb_build_object` is STABLE (found by `db lint`).
+  - **Fixed from phase 0:**
+    - `admin/` had lost `api/.prettierrc` (single quotes) in the move, so `npm run format:check` failed on 33 files. `admin/.prettierrc` is restored, `.editorconfig` moved to the root, and the admin's format check is now in CI.
+    - The admin's oxlint ignores the generated types.
+  - **Carried over:**
+    - the test accounts in `seed.sql` (phase 2, once the role hook exists)
+    - running the security and performance advisors (MCP `get_advisors`) once something is pushed to the remote project
+
 ### 2. Auth
 
 1. The `custom_access_token_hook` (reads `profiles.role`), granted to `supabase_auth_admin` only, and enabled in `config.toml` and the dashboard.
@@ -287,7 +350,7 @@ These are the editor and admin rights of Nest decision D6, unchanged.
 
 ### 3. RLS and its tests
 
-1. Enable RLS on every `public` table; there are no tables without policies.
+1. ~~Enable RLS on every `public` table~~ (done in phase 1: every table is created with RLS on and no policies, so the API sees nothing until this phase). Write the policies.
 2. Write the policies from the access matrix, one migration per domain.
 3. Column grants:
    - `profiles` (own: `name`, `phone`, `address`; admin: `role`)
@@ -409,7 +472,7 @@ These are the editor and admin rights of Nest decision D6, unchanged.
 ### 9. Deploy (new domain, no cutover: S17)
 
 1. **Vercel projects** (new, I3):
-   - `simplefood-supabase` (root `frontend/`, region `fra1`), giving `<name>.vercel.app`
+   - `simplefood-supabase` (root `frontend/`, region `dub1`), giving `<name>.vercel.app`
    - `simplefood-supabase-admin` (root `admin/`, static Vite build)
 
    Env vars:

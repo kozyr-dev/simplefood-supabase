@@ -14,7 +14,12 @@ jobs:
         with: { node-version-file: .nvmrc, cache: npm }
       - run: npm ci
       - run: npx supabase db start
+      # plpgsql_check over our functions; warnings fail the build.
+      - run: npx supabase db lint --schema public,private --fail-on warning
       - run: npx supabase test db
+      # The committed types must match the migrations.
+      - run: npm run db:types
+      - run: git diff --exit-code -- frontend/src/shared/api/database.types.ts admin/src/database.types.ts
   frontend:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: frontend } }
@@ -44,6 +49,7 @@ jobs:
             cache-dependency-path: admin/package-lock.json,
           }
       - run: npm ci
+      - run: npm run format:check
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
