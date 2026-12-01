@@ -691,6 +691,30 @@ export type Database = {
         Returns: boolean;
       };
       is_staff: { Args: Record<PropertyKey, never>; Returns: boolean };
+      set_user_role: {
+        Args: {
+          p_role: Database['public']['Enums']['user_role'];
+          p_user_id: string;
+        };
+        Returns: {
+          address: string | null;
+          banned_until: string | null;
+          created_at: string;
+          email: string | null;
+          email_confirmed_at: string | null;
+          id: string;
+          name: string;
+          phone: string | null;
+          role: Database['public']['Enums']['user_role'];
+          updated_at: string;
+        };
+        SetofOptions: {
+          from: '*';
+          to: 'profiles';
+          isOneToOne: true;
+          isSetofReturn: false;
+        };
+      };
     };
     Enums: {
       menu_item_group: 'main' | 'list';

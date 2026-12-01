@@ -219,10 +219,11 @@ Port every table, enum, check and index as SQL. Changes:
 | `site_settings`, `menu`, `menu_item`, `product_category`, `blog_category`, `media` | read | read | read, write | read, write |
 | `product` | read (available) | read (available) | all | all |
 | `page`, `page_section`, `blog_post` | read (`published_at <= now()`) | same | all | all |
-| `profiles` | — | read own; update own `name`, `phone`, `address` (column grants) | read all | read all; update `role` |
+| `profiles` | — | read own; update own `name`, `phone`, `address` (column grants) | read all | read all; change `role` via `set_user_role` (phase 3: a grant can't tell admins from customers) |
 | `customer_order`, `order_item` | — (insert only via `place_order`) | read own | read; update `status` only (column grant + trigger) | same |
 | `contact_submission` | — (insert only via `submit_contact`) | — | read; update `handled_at` | same, plus delete |
 | `storage.objects` in `media` | read (public bucket) | read | write | write |
+| `product_to_category`, `blog_post_to_category`, `page_section`, `order_item` | read: only when the parent row (`product`, `blog_post`, `page`, `customer_order`) is visible | same | all (`order_item`: read) | all (`order_item`: read) |
 
 These are the editor and admin rights of Nest decision D6, unchanged.
 
@@ -510,19 +511,205 @@ These are the editor and admin rights of Nest decision D6, unchanged.
 
 ### 3. RLS and its tests
 
-1. ~~Enable RLS on every `public` table~~ (done in phase 1: every table is created with RLS on and no policies, so the API sees nothing until this phase). Write the policies.
-2. Write the policies from the access matrix, one migration per domain.
-3. Column grants:
-   - `profiles` (own: `name`, `phone`, `address`; admin: `role`)
-   - `customer_order` (staff: `status`)
-   - `contact_submission` (staff: `handled_at`)
-4. Storage: create the `media` bucket (S10) and its `storage.objects` policies.
-5. pgTAP tests in `supabase/tests/rls/*.sql`. Each test sets `role` and `request.jwt.claims` for anon, customer A, customer B, editor and admin, then asserts reads and writes. Include:
-   - **Orders:** A can't see B's orders; anon sees no orders.
-   - **Profiles:** a customer can't change their own `role`.
-   - **Publishing:** drafts and scheduled pages and posts are invisible to anon.
-   - **Media:** an editor can upload, a customer can't.
-6. **Done when:** every row of the matrix has at least one allowing and one denying test.
+**Checked (2026-12-01):**
+- **The Supabase docs (Context7):**
+  - the RLS guide and its performance recommendations
+  - column-level security
+  - Storage access control
+- **The local database:**
+  - the default grants and the `storage.buckets` columns
+  - `set local role` inside a `pg_temp` helper, then `reset role`
+  - that `supabase test db` also runs `supabase/tests/rls/`
+
+**Concepts:**
+- **Two layers, both needed:**
+  - **GRANTs** decide *which operations and columns* a Postgres role may use at all.
+  - **RLS policies** decide *which rows*.
+  - A request needs both. A missing grant fails loudly (`42501 permission denied for table …`).
+- **How a policy refuses depends on the operation:**
+  - `select`, `update` and `delete` simply skip the rows it hides (0 rows, no error).
+  - `insert`, and the `with check` of `update`, raise `42501 new row violates row-level security policy`.
+  - Tests must assert the right one: an empty result, the row unchanged, or the error.
+- **Postgres sees only two roles, `anon` and `authenticated`.** Every signed-in user is `authenticated`, whether customer, editor or admin. GRANTs can't tell them apart; only the policies can, through `user_role` in the JWT (`public.has_role`, `public.is_staff`). So a column grant like "admin may update `role`" is impossible. That's why roles change through an RPC (step 4).
+- **Supabase's defaults are wide open:** `anon` and `authenticated` get **every** privilege on new `public` tables, including `TRUNCATE`, `REFERENCES` and `TRIGGER`. Execute on functions goes to `PUBLIC`. RLS is the only thing in the way, and `TRUNCATE` ignores RLS (PostgREST never sends it, but other clients could). Phase 3 narrows the grants to exactly what the matrix needs.
+- **Policy style** (Supabase's recommendations):
+  - Always say `to anon` / `to authenticated`.
+  - Write `(select auth.uid())` and `(select public.is_staff())`, so they're evaluated once per statement.
+  - Write one policy per table, operation and role: several permissive policies are OR-ed together, and the performance advisor flags them.
+  - Separate `select` / `insert` / `update` / `delete` policies instead of `for all`.
+- **Visibility that follows a parent:** a policy's subquery runs under RLS too. So `order_item` can say "visible if its order is visible": `exists (select 1 from public.customer_order o where o.id = order_id)`. It inherits every rule of `customer_order`, with nothing duplicated. The same goes for `page_section` → `page` and the link tables → `product` / `blog_post`.
+
+1. **Migration `…_grants.sql`: the operations layer.**
+   ```sql
+   revoke all on all tables in schema public from anon, authenticated;
+   -- New tables and functions start closed; each later migration grants explicitly.
+   alter default privileges in schema public revoke all on tables from anon, authenticated;
+   alter default privileges in schema public revoke execute on functions from public, anon, authenticated;
+   ```
+   Then grant per table. `service_role` keeps everything, and it bypasses RLS.
+
+   | Table | `anon` | `authenticated` |
+   |---|---|---|
+   | `site_settings` | select | select, update |
+   | `menu`, `menu_item`, `product_category`, `product`, `product_to_category`, `blog_category`, `blog_post`, `blog_post_to_category`, `page`, `page_section`, `media` | select | select, insert, update, delete |
+   | `profiles` | — | select, update (`name`, `phone`, `address`) |
+   | `customer_order` | — | select, update (`status`) |
+   | `order_item` | — | select |
+   | `contact_submission` | — | select, update (`handled_at`), delete |
+
+   - The new default privileges only affect objects created later by `postgres`, the role that runs our migrations.
+   - `has_role` and `is_staff` already exist, so they keep their grants.
+   - Phase 4's RPCs need explicit `grant execute` (S6 wants `place_order` for `service_role` only anyway).
+2. **Migration `…_rls_content.sql`: the public content.** Each table gets a `select` policy plus staff `insert` / `update` / `delete` policies (`to authenticated`, `using` and `with check` = `(select public.is_staff())`).
+
+   | Table | `select` policy (`to anon, authenticated`) |
+   |---|---|
+   | `site_settings`, `menu`, `menu_item`, `product_category`, `blog_category`, `media` | `true` |
+   | `product` | `available or (select public.is_staff())` |
+   | `page`, `blog_post` | `published_at <= now() or (select public.is_staff())`; `null` (a draft) compares to null, so it's hidden |
+   | `page_section` | `exists (select 1 from public.page p where p.id = page_id)` |
+   | `product_to_category` | `exists (select 1 from public.product p where p.id = product_id)` |
+   | `blog_post_to_category` | `exists (select 1 from public.blog_post p where p.id = blog_post_id)` |
+
+   - `site_settings` gets only an `update` policy for staff; its single row is created by migrations and seed.
+   - Indexes already cover the `exists` lookups: primary keys and `IDX_page_section_page`.
+3. **Migration `…_rls_orders_contact.sql`.**
+   - `customer_order`:
+     - `select`: `user_id = (select auth.uid()) or (select public.is_staff())`
+     - `update`: staff (`using` and `with check`); the column grant limits it to `status`
+     - no `insert` or `delete` policies: orders come from `place_order` (phase 4, as `service_role`)
+   - `order_item`: `select` = its order is visible (the `exists` pattern).
+   - `contact_submission`:
+     - `select` and `update`: staff
+     - `delete`: `(select public.has_role('admin'))`
+     - no `insert`: `submit_contact` (phase 4)
+4. **Migration `…_rls_profiles.sql`: own profile, staff reading, the role RPC.**
+   - **Policies:**
+     - `select`: `id = (select auth.uid()) or (select public.is_staff())`
+     - `update`: `id = (select auth.uid())` in both `using` and `with check`, so only your own `name`, `phone` and `address` (column grants)
+     - no `insert` (`handle_new_user`) and no `delete` (deleting the Auth user cascades)
+   - **`public.set_user_role(p_user_id uuid, p_role public.user_role) returns public.profiles`:** `security definer`, `set search_path = ''`. It ports `AdminUsersService.update`:
+     - **Not an admin:** `raise … using errcode = '42501'`.
+     - **Your own account:** `OWN_ACCOUNT` ("Ask another admin to change your own account").
+     - **Demoting the last active admin:** `LAST_ADMIN`. *(Built differently: see "Deviations" below.)*
+       - "Active" means `banned_until is null or banned_until <= now()`.
+       - First lock the admin rows with `select … from public.profiles where role = 'admin' order by id for update`, so two admins demoting each other can't both pass.
+     - **Then update** and return the row. A role change applies at the user's next refresh (≤ 15 min, S9).
+     - **Grants:** `revoke execute … from public, anon`; `grant execute … to authenticated` (the check is inside). The phase 8 admin calls it from a lifecycle callback instead of a plain `update`.
+     - **Error shape:** use `errcode = 'P0001'`, `message` = the code (`OWN_ACCOUNT`, `LAST_ADMIN`) and `detail` = the English sentence. supabase-js then returns `error.code = 'P0001'` and `error.message = 'OWN_ACCOUNT'`, which the admin maps to a notification.
+   - **Phase 8 note:** the `admin-users` Edge Function (block / unblock) must apply the same two rules.
+5. **Migration `…_storage_media.sql`: the bucket (S10) and its policies.**
+   - **The bucket**, created in the migration so `db push` creates it remotely too (instead of `[storage.buckets]` in `config.toml`, which is local only):
+     ```sql
+     insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+     values ('media', 'media', true, 10485760, array['image/jpeg', 'image/png', 'image/webp'])
+     on conflict (id) do nothing;
+     ```
+   - **Policies on `storage.objects`:** staff `select`, `insert`, `update` and `delete`, each limited to `bucket_id = 'media' and (select public.is_staff())`.
+     - Upload needs `insert`; `upsert` also needs `select` and `update`.
+     - Everyone reads through the **public URL**, which skips policies, so `anon` needs no `select` policy. That also means nobody can *list* the bucket through the API.
+   - Name the policies (e.g. `"media: staff upload"`): all buckets share the policies on `storage.objects`.
+6. **Types:** `npm run db:types` (`set_user_role` appears in `Functions`).
+7. **pgTAP tests in `supabase/tests/rls/`** (`supabase test db` runs subfolders too). Each file:
+   - **Creates its own fixtures** inside its transaction, like phase 1's tests: users through `insert into auth.users` (profiles follow), then `update … set role` as `postgres`, with fixed ids. Tests don't depend on `seed.sql`, and CI starts the database without relying on it.
+   - **Switches identity with helpers.** Copy them into each file; a `pg_temp` function lives only in its own session:
+     ```sql
+     create function pg_temp.as_user(p_id uuid, p_role text) returns void language plpgsql as $$
+     begin
+       perform set_config('request.jwt.claims',
+         json_build_object('sub', p_id, 'role', 'authenticated', 'user_role', p_role)::text, true);
+       set local role authenticated;
+     end $$;
+     create function pg_temp.as_anon() returns void language plpgsql as $$
+     begin
+       perform set_config('request.jwt.claims', '{"role": "anon"}', true);
+       set local role anon;
+     end $$;
+     -- back to postgres: reset role;
+     ```
+   - **Files:**
+     - **`010_grants.test.sql`:**
+       - `table_privs_are('public', <table>, 'anon' | 'authenticated', array[…])` for every table
+       - `column_privs_are` for the column grants
+       - `policies_are('public', <table>, array[…])` for every table, so a stray extra policy fails
+       - `function_privs_are` for `set_user_role`, `has_role` and `is_staff`
+     - **`020_content.test.sql`:**
+       - anon: reads published pages and posts and available products, but not drafts, scheduled rows or unavailable products
+       - sections and links of a hidden page, post or product are hidden too
+       - a customer can't insert, update or delete content (insert → `42501`; update and delete → 0 rows, row unchanged)
+       - an editor can do all three
+       - anon can't write at all (`42501 permission denied`)
+     - **`030_profiles.test.sql`:**
+       - a customer sees only their own profile and updates their own `name`
+       - updating someone else's → 0 rows
+       - updating their own `role`, `email` or `banned_until` → `42501` (column grant)
+       - an editor reads all but updates none but their own
+       - `set_user_role`: refused for customers and editors, `OWN_ACCOUNT`, `LAST_ADMIN` (one admin trying to demote themselves, and the only other admin), and allowed with two active admins
+     - **`040_orders.test.sql`:**
+       - customer A sees their own order and its items, never B's
+       - anon sees none
+       - an editor sees all and updates `status`
+       - updating `subtotal` → `42501`
+       - a customer's `status` update → 0 rows
+       - nobody can insert or delete
+     - **`050_contact.test.sql`:**
+       - staff read and update `handled_at`
+       - an editor's delete → 0 rows; an admin deletes
+       - customers and anon see nothing and can't insert
+     - **`060_storage.test.sql`:**
+       - the bucket's settings
+       - as an editor, `insert into storage.objects (bucket_id, name)` works; as a customer → `42501`
+       - a customer's delete → 0 rows
+8. **Through the real API: `scripts/rls-smoke.mjs`** (`npm run rls:smoke`, the plan's "Security" checks; local only, like `auth:smoke`). Using the publishable key and the seeded accounts:
+   - **anon:**
+     - `from('customer_order').select()` and `from('profiles').select()` are empty
+     - a draft page (`delivery`) isn't returned
+     - an unavailable product (`medivnyk`) isn't returned
+   - **customer-a:**
+     - `update({ role: 'admin' })` on their own profile → error
+     - `rpc('set_user_role', …)` → error
+     - `storage.from('media').upload(…)` → error
+   - **editor:** an upload works, and the public URL serves it; delete it afterwards.
+   - **admin:** `set_user_role` on customer-b works (then set it back).
+
+   This catches what `set role` in pgTAP can't: PostgREST's own grants and schema cache, and the Storage API.
+9. **Advisors:** after the first `db push` (phase 9), run the MCP `get_advisors` (security and performance). Locally, check whether Studio's Advisors page lists anything.
+10. **Done when:**
+    - every row and column of the access matrix has at least one allowing and one refusing test
+    - `010_grants` pins every grant and policy
+    - `rls:smoke` passes
+    - `db lint` and the types check are green
+
+- ✅ **Done (2026-12-01)**, implemented by Claude at the user's request:
+  - **Migrations:**
+    - `20261201100000_grants.sql`: everything revoked from `anon` and `authenticated`, then the per-table grants (step 1); new tables and functions start closed
+    - `…100100_rls_content.sql`
+    - `…100200_rls_orders_contact.sql`
+    - `…100300_rls_profiles.sql` (policies and `set_user_role`)
+    - `…100400_storage_media.sql` (the bucket and four `storage.objects` policies)
+  - **pgTAP** `supabase/tests/rls/010`–`060`, **167 assertions** (251 in all):
+    - grants, column grants, the exact policy list per table, and function privileges
+    - for every role (anon, customer, no-claim user, editor, admin), what each may read and write
+    - checked by deliberately weakening two policies: the tests caught both, including the inherited visibility of sections and order items
+  - **`npm run rls:smoke`** (`scripts/rls-smoke.mjs`, 18 checks): the same rules through PostgREST and the Storage API, with the seeded accounts. It covers the public URL, the SVG and 10 MB limits, and the RPC error codes.
+  - **Deviations:**
+    - **`set_user_role` checks the caller's current role in `profiles` as well as the JWT.**
+      - Nest trusted the access token, so a demoted or banned admin kept this power for up to 15 minutes.
+      - With the check, the last-active-admin rule (`LAST_ADMIN`) holds by construction: the caller is an active admin and never the target. The function doesn't need that check any more.
+      - Two admins demoting each other at once: the admin rows are locked in id order first, so the second one waits, then gets `FORBIDDEN`.
+      - Errors: `FORBIDDEN` (42501), `OWN_ACCOUNT` (P0001), `NOT_FOUND` (P0002); the sentence is in `details`.
+    - **`site_settings`:** staff may also `insert` the one row (for an empty remote database); still no `delete`.
+    - **The admin can't edit other people's name, phone or address,** as in Nest (`AdminUsersService`: "personal fields stay the owner's").
+  - **Found while building:**
+    - **The global default "PUBLIC may execute every function"** can't be revoked per schema. `alter default privileges … in schema public` only removes Supabase's `anon`/`authenticated` defaults, so a global `alter default privileges revoke execute on functions from public` was added.
+      - It also closes `pg_temp` functions in tests: test helpers now `grant execute` to `anon, authenticated` (fixed in `005_auth` too).
+      - **From now on, every new function needs an explicit `grant execute`, including the trigger and RPC functions of phase 4.** Trigger functions don't: triggers don't check execute when they fire.
+    - **Storage refuses plain `DELETE`s** on `storage.objects` (trigger `protect_objects_delete`) unless `storage.allow_delete_query` is on, as the Storage API sets it. The storage test sets it to reach the policies.
+    - **The local stack's email templates went stale again** after the files were rewritten outside the stack; `db:stop` + `db:start` fixed them (see phase 2).
+  - **Carried over:**
+    - **Phase 4:** explicit `grant execute` on each new function. `place_order` and `submit_contact` go to `service_role` only.
+    - **Phase 8:** the users screen calls `set_user_role` and maps `FORBIDDEN` / `OWN_ACCOUNT`; the `admin-users` Edge Function applies the same checks (fresh admin check, not your own account, never the last active admin) to bans.
+    - **Phase 9:** the advisors (MCP `get_advisors`) after the first `db push`.
 
 ### 4. Business logic in SQL
 

@@ -105,6 +105,8 @@ language sql
 as $$
   select set_config('request.jwt.claims', claims, true);
 $$;
+-- Functions start closed (20261201100000_grants.sql), pg_temp ones too.
+grant execute on function pg_temp.as_claims(text) to anon, authenticated;
 
 set local role authenticated;
 

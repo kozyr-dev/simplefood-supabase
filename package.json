@@ -10,7 +10,8 @@
     "db:test": "supabase test db",
     "db:types": "node scripts/db-types.mjs",
     "auth:smoke": "node scripts/auth-smoke.mjs",
-    "format:check": "prettier --check scripts"
+    "format:check": "prettier --check scripts",
+    "rls:smoke": "node scripts/rls-smoke.mjs"
   },
   "devDependencies": {
     "@supabase/supabase-js": "2.119.0",
