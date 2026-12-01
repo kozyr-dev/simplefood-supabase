@@ -26,7 +26,7 @@ The Supabase version gets its own free Vercel domain (`<name>.vercel.app`, maybe
 
 - **I1 No connections to the original.** Never connect to the production or local Nest databases, the VPS, or the original GitHub repos. Data comes only from a dump file the user puts in `scripts/import/data/` (git-ignored), and from the copied `api/uploads/`.
 - **I2 Never run `docker compose` in `api/`.** Its `name: simplefood` is the original's Compose project, so it would reuse the original's containers and its Postgres volume. The local Supabase stack uses its own `project_id`.
-- **I3 New credentials everywhere:** a new Supabase project, a new Turnstile widget, new Vercel projects, and Mailgun credentials of its own. Nothing is copied from `api/.env`, `frontend/.env` or `info/`.
+- **I3 New credentials everywhere:** a new Supabase project, a new Turnstile widget, new Vercel projects, and email-provider credentials of its own (Resend, S15). Nothing is copied from `api/.env`, `frontend/.env` or `info/`.
 - **I4 No DNS changes** to `kozyr.info` unless the user decides on a custom domain later.
 - **I5 Nested repos:** `api/.git` and `frontend/.git` have one `init` commit each and no remotes. They're removed, and the copy becomes one new repo. The originals keep their own history.
 
@@ -82,7 +82,7 @@ simplefood/                     one git repo (new), GitHub
   - every admin read and write (react-admin over PostgREST)
 - **Browser to Next route handlers**, for the two writes that need trust and rate limits: `POST /api/orders` and `POST /api/contact`.
   - The handlers use the **secret key** and call `place_order` / `submit_contact`, which only `service_role` may execute.
-  - They also send the emails through Mailgun.
+  - They also send the emails (SMTP: Mailpit locally, Resend in production; S15).
 - **Next server components to Supabase** through `@supabase/ssr` (cookies). `proxy.ts` refreshes the session with `getClaims()`.
 - **Admin to Edge Function `admin-users`**, for blocking and unblocking accounts (needs the Auth admin API).
 - **Supabase Auth's built-in mailer** (S15 addendum: team members' addresses only, 2 per hour), for signup confirmation, password reset and email change.
@@ -151,7 +151,7 @@ simplefood/                     one git repo (new), GitHub
   - **Existing uuids** are kept on import.
   - **New rows** default to `gen_random_uuid()`. The local stack runs PostgreSQL 17.12 (checked 2026-11-24), which has no `uuidv7()`. Imported v7 ids are ordinary uuids and keep their values. Lists order by `created_at, id`, so nothing depends on v7's time order.
   - **Users:** keep their ids, via `auth.admin.createUser({ id, … })`. Supabase documents UUID v4 for auth ids and ours are v7: if that's refused, let Auth assign ids and remap `customer_order.user_id` in the import.
-- **S15 Emails:** Mailgun for everything, finishing the open Nest step 9.4: the sending subdomain, SPF/DKIM, and tracking off (C4).
+- **S15 Emails:** *(Superseded by the addendum below: Supabase's built-in mailer for Auth, Resend for the shop's notifications.)* Mailgun for everything, finishing the open Nest step 9.4: the sending subdomain, SPF/DKIM, and tracking off (C4).
   - **Auth emails:** Supabase custom SMTP (`smtp.eu.mailgun.org:587` or `smtp.mailgun.org:587`).
   - **Order and contact emails:** the Mailgun HTTP API from the route handlers, using the templates ported from `api/src/orders/templates/order-emails.ts`, `contact/templates/contact-emails.ts` and `mail/templates/format.ts`.
   - **Language:** auth templates in Ukrainian.
@@ -171,7 +171,12 @@ simplefood/                     one git repo (new), GitHub
   - imported customers can still sign in with their passwords (phase 6 marks them confirmed)
   - phase 7 shows a clear message for those two errors
 
-  Switching to Mailgun SMTP later is a settings change, not a code change. **Order and contact emails** (phase 5) can't use the Auth mailer: decide in phase 5 between the Mailgun sandbox (up to 5 authorized recipients) and no emails.
+  Switching to a custom SMTP sender later is a settings change, not a code change.
+
+  **Order and contact emails** (decided by the user, 2026-12-01: phase 5's **option (a) with Resend**):
+  - **Shop notifications only** (new order, contact message), through Resend's SMTP, to the shop's inbox. With Resend's test sender (`onboarding@resend.dev`), that inbox must be the Resend account's own address.
+  - **No customer confirmations in production** (`MAIL_CUSTOMER_COPIES=false`): without a verified domain no provider can reach customers. The checkout success page shows the order.
+  - Locally, all three emails go to Mailpit.
 
 All S1–S17 decisions were confirmed by the user on 2026-11-20.
 
@@ -923,11 +928,168 @@ These are the editor and admin rights of Nest decision D6, unchanged.
 
 ### 5. Media and emails
 
-1. **Storage URL helper.** `frontend/src/shared/utils/helpers/media.ts` builds the public URL (`…/storage/v1/object/public/media/<path>`) and drops `formats`.
-   - `next.config.ts`: `remotePatterns` for `<project-ref>.supabase.co/storage/v1/object/public/**`.
-   - Remove `output: "standalone"` (Vercel builds it itself) and the `API_URL` env.
-2. **Mail module.** `frontend/src/server/mail/`: the Mailgun HTTP client, plus the order, contact and format templates ported from the API. It never logs addresses or bodies.
-3. **Done when:** a test upload from a script lands in the bucket and shows through `next/image`, and an order email arrives in Mailgun's logs (sandbox), if order emails are kept (S15 addendum: decide here).
+**Scope:** phase 5 builds and tests the **building blocks**; phase 7 wires them in.
+- **Media:** the Storage URL helper and the `next/image` configuration.
+- **Emails:** the mail module and its templates.
+
+The site's data layer still calls the Nest API until phase 7, and the types (`Media`, `OrderDto`) still come from Nest's OpenAPI file. So the new helpers sit **next to** the old ones, and the call sites switch in phase 7. Changing `Media` now would break the build in many places for no gain.
+
+**Checked (2026-12-01):**
+- **Next 16 docs (Context7):**
+  - `images.remotePatterns`
+  - the new **local IP restriction:** Next 16 refuses to optimize images from local IPs unless `images.dangerouslyAllowLocalIP: true`, and the local Supabase is `127.0.0.1`
+  - `images.qualities`
+- **Vercel docs:**
+  - **Hobby image allowance:** **5,000 transformations per month**, counted on every cache miss and stale hit; over the limit, new transformations fail
+  - **Outbound mail:** SMTP works from functions except on port 25 (587 and 465 are open); Vercel recommends sending inside `after()`, which phase 7 does
+- **Email services, free and without your own domain:**
+  - Mailgun's sandbox domain delivers only to up to **5 confirmed addresses** (about 100 per day)
+  - Resend's `onboarding@resend.dev` delivers only to **your own account's address** (100 per day, 3,000 per month)
+  - so neither can mail arbitrary customers without a verified domain
+- **The Nest sources being ported:**
+  - `api/src/mail/` (`templates/format.ts`, `services/smtp-transport.ts`, `types/mail.types.ts`)
+  - `orders/templates/order-emails.ts`: `orderShopNotification` and `orderConfirmation`
+  - `contact/templates/contact-emails.ts`: `contactNotification`
+- **The site:**
+  - `shared/utils/helpers/media.ts`
+  - `shared/ui/base/MediaImage` (the one `next/image` wrapper; it takes a `format`)
+  - `prefixContentImages`, called in 5 places
+  - `PageSEO`
+  - `next.config.ts`
+
+**Sources:**
+- [Vercel image limits](https://vercel.com/docs/image-optimization/limits-and-pricing)
+- [Vercel and SMTP](https://vercel.com/kb/guide/serverless-functions-and-smtp)
+- [Mailgun authorized recipients](https://help.mailgun.com/hc/en-us/articles/217531258)
+- [Resend test domain](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain.md)
+- [Resend limits](https://resend.com/docs/knowledge-base/resend-sending-limits)
+
+0. **Decision (S15 addendum): what the live site sends.** Locally, every email goes to Mailpit, so the code and tests are the same either way. Only the production settings differ.
+
+   | Option | Shop notifications (new order, contact message) | Customer's order confirmation | Setup |
+   |---|---|---|---|
+   | **(a) Shop-only, free provider** (recommended) | yes, to your own address | not sent (the checkout success page shows the order) | a Mailgun sandbox or a Resend account; SMTP credentials as Vercel env vars |
+   | (b) No emails in production | no (the admin dashboard shows new orders and messages, phase 8) | no | none |
+   | (c) A verified sending domain | yes | yes | a DNS change (I4) and its own credentials (I3) |
+
+   - **Why (a):** the shop still hears about orders by email, and nothing needs DNS; customers wouldn't get mail under (a) or (b) anyway.
+   - **Which provider:** Resend is the simplest, since its free test sender mails your account's address without any setup. With Mailgun's sandbox you first add and confirm the recipient.
+   - **Switching later** (to (c)) is a settings change: `MAIL_CUSTOMER_COPIES=true` plus the new SMTP credentials.
+1. **Site settings for Supabase:** `frontend/.env.example`, plus `.env.local` from `npx supabase status`.
+   - `NEXT_PUBLIC_SUPABASE_URL` (local `http://127.0.0.1:54321`)
+   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (used from phase 7; added now so the env is complete)
+
+   **Keep** `API_URL`, `NEXT_PUBLIC_API_URL` and `output: "standalone"` for now: the Nest data layer still uses them.
+   - `API_URL` goes in phase 7, with `shared/api/client.ts`.
+   - `standalone` goes in phase 9: Vercel builds without it.
+2. **`next.config.ts` images:**
+   - **`remotePatterns`:** add the Storage public path, built from the env: `new URL(\`${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/media/**\`)`. Next accepts `URL` objects there. Keep the Nest patterns until phase 7.
+   - **`dangerouslyAllowLocalIP`:** `true` **only when** `NEXT_PUBLIC_SUPABASE_URL` is a local address (`127.0.0.1` or `localhost`), computed in the config with a comment on the SSRF risk. Production is always `false`. `next dev` keeps `unoptimized: isDev`, so this matters for a local `next build && next start`.
+   - **Saving the 5,000 transformations a month:**
+     - Leave `formats` at the default (`image/webp` only): AVIF would double the count.
+     - Leave `qualities` at the default `[75]`.
+     - Set `minimumCacheTTL` to 30 days. Storage paths never change (step 4), so a cached size never goes stale.
+     - Keep `deviceSizes` and `imageSizes` at their defaults, unless the page sizes show many unused widths.
+3. **Storage helpers:** new functions in `shared/utils/helpers/media.ts` next to the old ones, with Jest tests.
+   - **`type StorageMedia = { id: string; path: string; alt: string | null; width: number | null; height: number | null }`:** what `get_page` and the tables return (phase 4).
+   - **`storageUrl(path)`:**
+     - returns `${NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/media/` + the path, each segment `encodeURIComponent`-ed and `/` kept
+     - one function for the server and the browser (same `src`, no hydration mismatch)
+   - **`storageImageProps(media)`:** `{ src, width, height, alt }`, with the same 1200×800 fallback as today. There's no `format` argument: Storage has no size variants (transforms are Pro-only, S10), and `next/image` makes the sizes from the `sizes` prop.
+   - **Tests:**
+     - a nested path
+     - spaces and Cyrillic in a name
+     - no double slash with a trailing `/` in the env
+     - the fallback size
+     - an empty `alt` for a decorative image
+   - **Notes for phase 7:**
+     - `MediaImage` drops its `format` prop for `sizes` (check each caller's layout)
+     - `PageSEO` uses `storageUrl`
+     - the old helpers and `prefixContentImages` are deleted: the import (phase 6) rewrites `src="/uploads/…"` to full Storage URLs, so HTML needs no rewriting at render
+4. **Storage conventions** (for the import in phase 6 and the admin upload in phase 8; nothing to build now):
+   - **Path:** `<media.id>.<ext>` (e.g. `0b9f…c2.webp`), never reused. A new file is a new row and a new path, so URLs can be cached for a long time. `media.folder` stays an admin-side grouping, not part of the path.
+   - **Upload options:** `{ contentType, cacheControl: '31536000', upsert: false }`. supabase-js sets `cacheControl` to 3600 s if not told otherwise.
+   - **Deleting:** remove the object, then the row (phase 8). Imported HTML that points at a deleted file shows a broken image, as in Nest today.
+5. **Mail, split by FSD layer** (server-only: `import "server-only"` at the top of each entry point), ported from Nest. Not a `features/Mail` slice: features can't import each other, and the order and contact features are what send mail. Generic sending goes in `shared`; each email lives with the feature that sends it.
+   - **`shared/lib/mail/types.ts`:** `MailMessage` `{ to, replyTo?, subject, text, html }` and `MailContent`, as Nest.
+   - **`shared/lib/mail/format.ts`:** `escapeHtml`, `formatMoney` (kopiykas → `189,00 ₴`) and `layout`.
+   - **`entities/Order/model/types.ts`:** `PlacedOrder`, the type of what `place_order` returns (Nest's `OrderDto` shape: `id`, `number`, `status`, `shippingMethod`, …, `items[]`).
+   - **`features/Order/placeOrder/server/orderEmails.ts`:** `orderShopNotification(order, { registered })` and `orderConfirmation(order)`, exported from the slice's `index.server.ts`.
+   - **`features/Form/sendContactForm/server/contactEmail.ts`:** `contactNotification(message)`, exported from `index.server.ts`.
+   - **`index.server.ts`** (FSD's Next.js convention): the slice's server-only public API. `index.ts` is imported by Client Components, so `server-only` code never goes there.
+   - **`shared/lib/mail/send.ts`:**
+     - **The transport:** a nodemailer SMTP transport from the env, the same code path for Mailpit locally and the provider in production (Vercel allows port 587).
+     - **`sendMail(message)`:** never throws. On failure it logs **only** the message kind and the error code (no addresses, subjects or bodies, as Nest).
+     - **When there's nothing to send to:** if `MAIL_ENABLED` isn't `true`, it does nothing (option (b), and tests). `sendCustomerMail` sends only when `MAIL_CUSTOMER_COPIES=true` (option (a) leaves it `false` in production).
+   - **Env** (server only, never `NEXT_PUBLIC_`):
+     - `MAIL_ENABLED`
+     - `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`
+     - `MAIL_FROM`, `MAIL_NOTIFY_TO`
+     - `MAIL_CUSTOMER_COPIES`
+
+     Read them once in `shared/lib/mail/config.ts`, with a clear error naming the missing variable when `MAIL_ENABLED=true`.
+   - **Dependencies:** `nodemailer` and `@types/nodemailer`. Check the current versions with `npm view` and pin versions released at least two weeks ago.
+   - **Tests (Jest):**
+     - port `format.spec.ts`, `order-emails.spec.ts` and `contact-emails.spec.ts`: escaping user input, the money format, the subjects (fixed text and the number only), the shop notification's `replyTo`
+     - `send.ts` with a fake transport: disabled, customer copies off, a failure logged without personal data
+6. **Local mail through Mailpit:**
+   - Expose its SMTP port in `supabase/config.toml` (`[local_smtp] smtp_port = 54325`), then `npm run db:stop && npm run db:start`.
+   - In `.env.local`: `MAIL_ENABLED=true`, `SMTP_HOST=127.0.0.1`, `SMTP_PORT=54325`, `SMTP_SECURE=false`, `MAIL_FROM="SimpleFood <shop@example.com>"`, `MAIL_NOTIFY_TO=shop@example.com`, `MAIL_CUSTOMER_COPIES=true`.
+   - Add one Jest test that runs only when `MAILPIT_URL` is set (skipped in CI). It sends the three emails through the real transport and reads them back from Mailpit's API (`/api/v1/search`, as `auth-smoke.mjs` does): subjects, recipients, `Reply-To`, Ukrainian text, HTML escaping.
+7. **Production settings (option (a)), recorded for phase 9:** Vercel env vars with the provider's SMTP credentials. Port 587 with `SMTP_SECURE=false`, or 465 with `true`. `MAIL_NOTIFY_TO` = your own address; `MAIL_CUSTOMER_COPIES=false`. New credentials only (I3).
+8. **Done when:**
+   - Jest is green for the Storage helpers, the templates and `send.ts`
+   - the Mailpit test passes locally: all three emails arrive with the right subjects, recipients and `Reply-To`
+   - `next.config.ts` accepts the Storage URL (a quick `next build` needs the Nest API for its pages, so the visual check is phase 7's browser run)
+   - the frontend's lint, typecheck and tests pass in CI
+   - the S15 option is recorded in this plan
+
+- ✅ **Done (2026-12-01)**, implemented by Claude at the user's request. **S15: option (a) with Resend** (user).
+  - **Mail**, split by FSD layer (moved there from a first `src/server/mail/`, at the user's request):
+    - `shared/lib/mail/` (generic, knows nothing about orders or contacts):
+      - `types.ts`: `MailMessage`, `MailContent`, `MailTransport`
+      - `config.ts`: `readMailConfig()`, which names a missing variable
+      - `format.ts`: `escapeHtml`, `formatMoney`, `layout`, ported unchanged
+      - `transport.ts`: nodemailer SMTP with short timeouts and no debug output
+      - `send.ts`: `createMailer()` → `notifyShop` / `mailCustomer`
+      - `index.ts`: `import "server-only"`, the env-built `mailer()`, `MailContent` and the format helpers
+    - `entities/Order`: `PlacedOrder` and `PlacedOrderItem` (what `place_order` returns)
+    - `features/Order/placeOrder`: `server/orderEmails.ts`, exported from `index.server.ts`
+    - `features/Form/sendContactForm`: `server/contactEmail.ts` (takes the slice's `ContactUsFormValues`), exported from `index.server.ts`
+  - **Dependencies:** `nodemailer` 10.6.0 (ships its own types) and `server-only` 0.0.1, both pinned; Jest maps `server-only` to an empty stub (`jest.server-only.js`).
+  - **Storage helpers** in `shared/utils/helpers/media.ts`: `StorageMedia`, `storageUrl(path)` and `storageImageProps(media)`, next to the Nest ones until phase 7.
+  - **`next.config.ts`:**
+    - the Storage `media` pattern, built from `NEXT_PUBLIC_SUPABASE_URL`
+    - `dangerouslyAllowLocalIP` only when that URL is local
+    - `minimumCacheTTL` 31 days (the installed docs' example; Next 16's default is 4 hours)
+    - the default `formats` (WebP) and `qualities` (`[75]`) kept on purpose
+  - **Local and env setup:**
+    - `supabase/config.toml`: `[local_smtp] smtp_port = 54325`
+    - `frontend/.env.example`: the Supabase and mail variables, each explained, including Resend's production values
+  - **Tests** (Jest, 112 in all, all passing):
+    - the three ported template specs
+    - `config` (6) and `send` (9)
+    - the Storage helpers (5 new)
+    - `shared/lib/mail/mailpit.test.ts` (runs only with `MAILPIT_URL`, skipped in CI): **passed locally**. At first it sent the three emails (3 tests); since the FSD move, `shared` can't import the features' templates, so it sends plain messages (2 tests: sender, recipients, `Reply-To`, Ukrainian text, the layout). The templates' escaping and text are covered by their unit tests.
+  - **Checked end to end** (a local production build against the local stack):
+    - a PNG uploaded to `media` (with `cacheControl: 31536000`) is served by `/_next/image` as WebP, cached a year (`MISS`, then `HIT`)
+    - another bucket's URL and an unlisted quality (`q=90`) are refused with 400
+    - the test image and the build output were removed afterwards
+  - **Deviations:**
+    - **Sending returns a promise instead of queuing in the background** (Nest's `MailService`). On Vercel a function stops after its response, so phase 7's handlers `await` it inside `after()`. It keeps Nest's retries (after 1 s and 5 s, none on a permanent 5xx) and logs only codes, never addresses, subjects or bodies.
+    - **STARTTLS is required only when logging in** without implicit TLS (provider SMTP on 587). Local Mailpit has neither.
+    - **The visual check happened in phase 5:** the production build turned out to need no Nest API (its pages render on demand), so the image check above replaces "phase 7's browser run" for images.
+  - **Found while building:**
+    - **`npm audit`** lists 7 existing advisories in the site's dependencies, none from this phase. The serious one is in `next` 16.2.0 itself (critical: denial of service with Server Components). **Doing phase 7 step 1 (upgrade Next) early is recommended**, before any deploy.
+    - **Next 16 warns that it inferred the workspace root:** there are two lockfiles (root and `frontend/`). It's harmless locally. In phase 9, set the Vercel project's root directory to `frontend/`, or set `outputFileTracingRoot` / `turbopack.root`.
+    - **The old `frontend/.next`** (the VPS build carried over from phase 0) is gone, replaced and then removed by the build check.
+  - **Carried over:**
+    - **Phase 7:**
+      - `MediaImage` and `PageSEO` switch to the Storage helpers
+      - `MediaImage`'s `format` prop becomes `sizes`
+      - `prefixContentImages` and the Nest helpers are deleted
+      - the route handlers call `mailer()` (`@/shared/lib/mail`) inside `after()`, with the emails from the features' `index.server.ts`
+    - **Phase 9:** the Resend account, API key and env vars
 
 ### 6. Data import (`scripts/import/`, Node + `pg` + `@supabase/supabase-js`)
 
@@ -1046,7 +1208,8 @@ These are the editor and admin rights of Nest decision D6, unchanged.
    Env vars:
    - `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
    - `SUPABASE_SECRET_KEY` (server only)
-   - `MAILGUN_*`, `TURNSTILE_SECRET` and `CRON_SECRET`
+   - `MAIL_ENABLED=true`, `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=465`, `SMTP_SECURE=true`, `SMTP_USER=resend`, `SMTP_PASSWORD` (a Resend API key), `MAIL_FROM=onboarding@resend.dev`, `MAIL_NOTIFY_TO` (the Resend account's address), `MAIL_CUSTOMER_COPIES=false` (S15)
+   - `TURNSTILE_SECRET` and `CRON_SECRET`
 2. **Remote setup:**
    - `supabase db push`
    - `supabase functions deploy admin-users`
