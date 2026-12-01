@@ -116,6 +116,13 @@ export type Database = {
             foreignKeyName: 'blog_post_to_category_blog_post_id_fkey';
             columns: ['blog_post_id'];
             isOneToOne: false;
+            referencedRelation: 'admin_blog_post';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'blog_post_to_category_blog_post_id_fkey';
+            columns: ['blog_post_id'];
+            isOneToOne: false;
             referencedRelation: 'blog_post';
             referencedColumns: ['id'];
           },
@@ -379,6 +386,13 @@ export type Database = {
             foreignKeyName: 'order_item_product_id_fkey';
             columns: ['product_id'];
             isOneToOne: false;
+            referencedRelation: 'admin_product';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'order_item_product_id_fkey';
+            columns: ['product_id'];
+            isOneToOne: false;
             referencedRelation: 'product';
             referencedColumns: ['id'];
           },
@@ -579,6 +593,13 @@ export type Database = {
             foreignKeyName: 'product_to_category_product_id_fkey';
             columns: ['product_id'];
             isOneToOne: false;
+            referencedRelation: 'admin_product';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'product_to_category_product_id_fkey';
+            columns: ['product_id'];
+            isOneToOne: false;
             referencedRelation: 'product';
             referencedColumns: ['id'];
           },
@@ -683,14 +704,179 @@ export type Database = {
       };
     };
     Views: {
-      [_ in never]: never;
+      admin_blog_post: {
+        Row: {
+          category_ids: string[] | null;
+          created_at: string;
+          excerpt: string | null;
+          id: string;
+          image_id: string | null;
+          published_at: string | null;
+          seo_description: string | null;
+          seo_share_image_id: string | null;
+          seo_title: string | null;
+          slug: string;
+          text: string;
+          title: string;
+          updated_at: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          category_ids?: never;
+          created_at?: string | null;
+          excerpt?: string | null;
+          id?: string | null;
+          image_id?: string | null;
+          published_at?: string | null;
+          seo_description?: string | null;
+          seo_share_image_id?: string | null;
+          seo_title?: string | null;
+          slug?: string | null;
+          text?: string | null;
+          title?: string | null;
+          updated_at?: string | null;
+        };
+        Update: {
+          category_ids?: never;
+          created_at?: string | null;
+          excerpt?: string | null;
+          id?: string | null;
+          image_id?: string | null;
+          published_at?: string | null;
+          seo_description?: string | null;
+          seo_share_image_id?: string | null;
+          seo_title?: string | null;
+          slug?: string | null;
+          text?: string | null;
+          title?: string | null;
+          updated_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'blog_post_image_id_fkey';
+            columns: ['image_id'];
+            isOneToOne: false;
+            referencedRelation: 'media';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'blog_post_seo_share_image_id_fkey';
+            columns: ['seo_share_image_id'];
+            isOneToOne: false;
+            referencedRelation: 'media';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      admin_product: {
+        Row: {
+          available: boolean;
+          calories: number | null;
+          category_ids: string[] | null;
+          created_at: string;
+          description: string | null;
+          favorite: boolean;
+          featured: boolean;
+          id: string;
+          image_id: string | null;
+          price: number;
+          slug: string;
+          title: string;
+          updated_at: string;
+          weight: number | null;
+        };
+        ComputedFields: never;
+        Insert: {
+          available?: boolean | null;
+          calories?: number | null;
+          category_ids?: never;
+          created_at?: string | null;
+          description?: string | null;
+          favorite?: boolean | null;
+          featured?: boolean | null;
+          id?: string | null;
+          image_id?: string | null;
+          price?: number | null;
+          slug?: string | null;
+          title?: string | null;
+          updated_at?: string | null;
+          weight?: number | null;
+        };
+        Update: {
+          available?: boolean | null;
+          calories?: number | null;
+          category_ids?: never;
+          created_at?: string | null;
+          description?: string | null;
+          favorite?: boolean | null;
+          featured?: boolean | null;
+          id?: string | null;
+          image_id?: string | null;
+          price?: number | null;
+          slug?: string | null;
+          title?: string | null;
+          updated_at?: string | null;
+          weight?: number | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'product_image_id_fkey';
+            columns: ['image_id'];
+            isOneToOne: false;
+            referencedRelation: 'media';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
     };
     Functions: {
+      get_page: { Args: { p_slug: string }; Returns: Json };
       has_role: {
         Args: { r: Database['public']['Enums']['user_role'] };
         Returns: boolean;
       };
+      hit_rate_limit: {
+        Args: { p_key: string; p_max: number; p_window: string };
+        Returns: boolean;
+      };
       is_staff: { Args: Record<PropertyKey, never>; Returns: boolean };
+      place_order: {
+        Args: {
+          p_address?: string;
+          p_comments?: string;
+          p_email: string;
+          p_items: Json;
+          p_name: string;
+          p_phone: string;
+          p_shipping_method: Database['public']['Enums']['shipping_method'];
+          p_user_id?: string;
+        };
+        Returns: Json;
+      };
+      reorder_menu_items: {
+        Args: {
+          p_group: Database['public']['Enums']['menu_item_group'];
+          p_ids: string[];
+          p_menu_id: string;
+        };
+        Returns: undefined;
+      };
+      reorder_page_sections: {
+        Args: { p_ids: string[]; p_page_id: string };
+        Returns: undefined;
+      };
+      reorder_product_categories: {
+        Args: { p_ids: string[] };
+        Returns: undefined;
+      };
+      set_blog_post_categories: {
+        Args: { p_category_ids: string[]; p_post_id: string };
+        Returns: undefined;
+      };
+      set_product_categories: {
+        Args: { p_category_ids: string[]; p_product_id: string };
+        Returns: undefined;
+      };
       set_user_role: {
         Args: {
           p_role: Database['public']['Enums']['user_role'];
@@ -714,6 +900,10 @@ export type Database = {
           isOneToOne: true;
           isSetofReturn: false;
         };
+      };
+      submit_contact: {
+        Args: { p_email: string; p_message: string; p_name: string };
+        Returns: Json;
       };
     };
     Enums: {

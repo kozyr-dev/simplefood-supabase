@@ -1,7 +1,7 @@
 -- Phase 3: pins every grant and every policy, so a change to either shows up
 -- here first. The other files test what the policies let each role do.
 begin;
-select plan(66);
+select plan(94);
 
 -- Table privileges ----------------------------------------------------------------
 
@@ -115,6 +115,71 @@ select function_privs_are('public', 'is_staff', array[]::text[], 'anon', array['
   'anon can call is_staff (the content policies use it)');
 select function_privs_are('public', 'has_role', array['user_role'], 'anon', array['EXECUTE'],
   'anon can call has_role');
+
+-- Phase 4 functions: exactly the roles that call them. service_role keeps
+-- execute on everything (Supabase's default); it's checked where it's the
+-- only caller.
+select function_privs_are('public', f, args, r, privs, format('%s on %s', r, f))
+from (values
+  ('get_page', array['text'], 'anon', array['EXECUTE']),
+  ('get_page', array['text'], 'authenticated', array['EXECUTE']),
+  ('place_order', array['jsonb', 'text', 'text', 'text', 'shipping_method', 'text', 'text', 'uuid'], 'anon', array[]::text[]),
+  ('place_order', array['jsonb', 'text', 'text', 'text', 'shipping_method', 'text', 'text', 'uuid'], 'authenticated', array[]::text[]),
+  ('place_order', array['jsonb', 'text', 'text', 'text', 'shipping_method', 'text', 'text', 'uuid'], 'service_role', array['EXECUTE']),
+  ('submit_contact', array['text', 'text', 'text'], 'anon', array[]::text[]),
+  ('submit_contact', array['text', 'text', 'text'], 'authenticated', array[]::text[]),
+  ('submit_contact', array['text', 'text', 'text'], 'service_role', array['EXECUTE']),
+  ('hit_rate_limit', array['text', 'integer', 'interval'], 'anon', array[]::text[]),
+  ('hit_rate_limit', array['text', 'integer', 'interval'], 'authenticated', array[]::text[]),
+  ('hit_rate_limit', array['text', 'integer', 'interval'], 'service_role', array['EXECUTE']),
+  ('reorder_page_sections', array['uuid', 'uuid[]'], 'anon', array[]::text[]),
+  ('reorder_page_sections', array['uuid', 'uuid[]'], 'authenticated', array['EXECUTE']),
+  ('reorder_menu_items', array['uuid', 'menu_item_group', 'uuid[]'], 'anon', array[]::text[]),
+  ('reorder_menu_items', array['uuid', 'menu_item_group', 'uuid[]'], 'authenticated', array['EXECUTE']),
+  ('reorder_product_categories', array['uuid[]'], 'anon', array[]::text[]),
+  ('reorder_product_categories', array['uuid[]'], 'authenticated', array['EXECUTE']),
+  ('set_product_categories', array['uuid', 'uuid[]'], 'anon', array[]::text[]),
+  ('set_product_categories', array['uuid', 'uuid[]'], 'authenticated', array['EXECUTE']),
+  ('set_blog_post_categories', array['uuid', 'uuid[]'], 'anon', array[]::text[]),
+  ('set_blog_post_categories', array['uuid', 'uuid[]'], 'authenticated', array['EXECUTE'])
+) as x (f, args, r, privs);
+
+-- No function in public is callable by PUBLIC except the two role checks
+-- (granted before the defaults closed; the content policies need them for
+-- anon), and none is SECURITY DEFINER (phase 4, step 0).
+select is(
+  array(
+    select p.proname::text
+    from pg_proc as p
+    where p.pronamespace = 'public'::regnamespace
+      and has_function_privilege('public', p.oid, 'execute')
+    order by 1
+  ),
+  array['has_role', 'is_staff'],
+  'only has_role and is_staff are executable by PUBLIC'
+);
+select is(
+  array(
+    select p.proname::text
+    from pg_proc as p
+    where p.pronamespace = 'public'::regnamespace and p.prosecdef
+  ),
+  array[]::text[],
+  'no SECURITY DEFINER function in public'
+);
+
+-- The admin views: authenticated reads (RLS and the staff filter decide the
+-- rows), anon nothing; both run as the caller.
+select table_privs_are('public', v, 'authenticated', array['SELECT'], format('authenticated on %s', v))
+from unnest(array['admin_product', 'admin_blog_post']) as v;
+select table_privs_are('public', v, 'anon', array[]::text[], format('anon on %s', v))
+from unnest(array['admin_product', 'admin_blog_post']) as v;
+select ok(
+  (select bool_and(c.reloptions @> array['security_invoker=on'])
+   from pg_class as c
+   where c.oid in ('public.admin_product'::regclass, 'public.admin_blog_post'::regclass)),
+  'the admin views are security_invoker'
+);
 
 select * from finish();
 rollback;

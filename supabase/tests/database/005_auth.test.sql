@@ -1,7 +1,7 @@
 -- Phase 2: the access-token hook (profiles.role → the JWT's "user_role"),
 -- who may call it, and the role checks the RLS policies use.
 begin;
-select plan(18);
+select plan(19);
 
 insert into auth.users (id, email, raw_user_meta_data)
 values ('50000000-0000-4000-8000-000000000001', 'hook@example.com', '{"name": "Хук"}');
@@ -79,10 +79,22 @@ select ok(
   ),
   'PUBLIC has no execute grant on the hook'
 );
+-- Since phase 4, authenticated may reach schema private for exactly one
+-- function (private.set_user_role, behind public.set_user_role); anon not
+-- at all.
 select ok(
-  not has_schema_privilege('anon', 'private', 'usage')
-  and not has_schema_privilege('authenticated', 'private', 'usage'),
-  'anon and authenticated have no usage on schema private'
+  not has_schema_privilege('anon', 'private', 'usage'),
+  'anon has no usage on schema private'
+);
+select is(
+  array(
+    select p.oid::regprocedure::text
+    from pg_proc as p
+    where p.pronamespace = 'private'::regnamespace
+      and has_function_privilege('authenticated', p.oid, 'execute')
+  ),
+  array['private.set_user_role(uuid,user_role)'],
+  'authenticated can execute only private.set_user_role in schema private'
 );
 
 -- Supabase Auth runs it as supabase_auth_admin, which has no rights on

@@ -713,30 +713,213 @@ These are the editor and admin rights of Nest decision D6, unchanged.
 
 ### 4. Business logic in SQL
 
-1. **`get_page(slug text) returns jsonb`** (`stable`, `security invoker`, so RLS applies). It returns the page with its SEO and its sections in position order, references resolved in one query each:
-   - media objects
-   - products: available only; `selected` keeps the editor's order (`unnest … with ordinality`); `category`, `featured` and `favorite` sources resolved too
-   - blog category
+**Checked (2026-12-01):**
+- **The Supabase docs (Context7):** database functions, security definer vs invoker, function privileges.
+- **The Nest sources being ported:**
+  - `orders/services/pricing.ts` and `orders.service.ts`
+  - `orders/dto/create-order.dto.ts`
+  - `orders/entities/order-status.ts`
+  - `orders/services/admin-orders.service.ts`
+  - `content/mappers/page.mappers.ts` and `content/services/section-references.service.ts`
+  - `content/services/ordering.ts` and `admin-menus.service.ts`
+  - `catalog/mappers/catalog.mappers.ts`
+  - `contact/dto/create-contact.dto.ts` and the throttle settings
+- **The local database:** collation `en_US.UTF-8`, used for "by title" orders.
 
-   A deleted reference becomes `null` or drops out of its list, like `section-references.service.ts`. An unknown or unpublished slug returns `null`, and the site's 404 path stays.
-2. **`place_order(p_user_id uuid, p_items jsonb, p_contact jsonb) returns jsonb`** (`security definer`, `service_role` only). A port of `api/src/orders/services/pricing.ts` and `orders.service.ts`:
-   - 1–50 lines, quantity 1–99, unique product ids
-   - prices and titles from `product`
-   - every unavailable line collected into one `PRODUCTS_UNAVAILABLE` error
-   - insert the order and its items in the same transaction
-   - return `{id, number, subtotal}`
-3. **`customer_order` status trigger:** `BEFORE UPDATE OF status`, enforcing `ORDER_TRANSITIONS` from `order-status.ts`. Two concurrent changes: the second sees the new `OLD.status` and fails.
-4. **`submit_contact(p_name, p_email, p_message)`** (`service_role` only).
-5. **`hit_rate_limit(key, max, window) returns boolean`** (S16).
-6. **Reordering:** `reorder_page_sections(page_id, ids uuid[])`, `reorder_menu_items(menu_id, ids uuid[])` and `reorder_product_categories(ids uuid[])`. Staff only, in one transaction (D9).
-7. **Categories:** `set_product_categories(product_id, ids)` and `set_blog_post_categories(post_id, ids)` for the admin, plus read views `admin_product` and `admin_blog_post` with `category_ids uuid[]` (`security_invoker = on`).
-8. **Optional:** an `audit_log` table filled by an `AFTER INSERT/UPDATE/DELETE` trigger on the admin-written tables (actor `auth.uid()`, table, record id, operation; never the row). This replaces D11's log lines.
-9. **Done when:** pgTAP covers:
-   - a tampered or unknown product → `PRODUCTS_UNAVAILABLE` with the right positions
-   - totals computed on the server
-   - every allowed and refused status transition
-   - `get_page` for each of the 10 section types, including deleted references
-   - anon can't execute `place_order`
+**Rules for every function in this phase:**
+- **No `security definer` in `public`.** The docs: "A security definer function in an exposed schema is callable over the Data API with the creator's privileges. Never create one in a schema listed under Exposed schemas." Every function below runs as **`security invoker`**:
+  - the site's and admin's calls are filtered by RLS
+  - the server-only ones (`place_order`, `submit_contact`, `hit_rate_limit`) are executable by `service_role` alone, which has every grant and bypasses RLS anyway
+- **Explicit grants.** Since phase 3, new functions start closed. Each migration ends with `grant execute on function … to <exactly the roles that need it>`, and `010_grants` pins it. Trigger functions need no grant: a trigger fires without the caller's execute right (checked 2026-12-01).
+- **`set search_path = ''`** and schema-qualified names, as in phases 1–3. `stable` for read-only functions.
+- **One error convention** (as phase 3's `set_user_role`): `raise exception '<CODE>' using errcode = …, detail = …`.
+  - supabase-js returns `error.message = '<CODE>'`, `error.code` = the SQLSTATE and `error.details` = the detail.
+  - The site's route handlers and the admin map the code (S7).
+  - When a detail carries data (the unavailable lines), it's JSON text.
+
+0. **Fix-up from phase 3: `set_user_role` is a definer in `public`.** It checks its caller and is tested, but it's exactly what the docs forbid. Move the body into `private.set_user_role` (definer, unchanged). Keep `public.set_user_role` as a one-line **invoker** wrapper (same signature, so the admin and the types don't change).
+   - **New grants:** `grant usage on schema private to authenticated` and `grant execute on function private.set_user_role(…) to authenticated`. PostgREST serves only `public`, so this exposes nothing over HTTP.
+   - **Close the older `private` functions first.** The phase 1 and 2 functions predate the closed defaults and still have `PUBLIC` execute. Run `revoke execute on all functions in schema private from public`. Triggers keep working (checked), and the hook keeps its `supabase_auth_admin` grant.
+   - **Tests:** update `005_auth` (authenticated now has usage on `private`, and executes only `private.set_user_role` there) and `010_grants`.
+1. **`public.get_page(p_slug text) returns jsonb`.** `language sql`, `stable`, invoker, executable by `anon` and `authenticated`. A port of `PagesService.findBySlug` + `page.mappers.ts`.
+   - **Explicit filters, not just RLS:** `published_at <= now()` for the page and `available` for products, even for staff.
+     - The site's server components call it with the visitor's cookies.
+     - Relying on RLS alone, an editor browsing the site would get drafts, and Next could cache them for everyone.
+     - Same result for every caller = cache-safe. A draft preview can come later as its own function.
+   - **Unknown, draft or scheduled slug:** the result is `null` (the site's 404, as Nest: never reveal unpublished slugs).
+   - **One statement, no helper functions,** built as CTEs, each kind of reference loaded once whatever the number of sections (as `SectionReferencesService`):
+     1. `pg`: the page
+     2. `sections`: its sections, `order by position, id`
+     3. `media_ids`: every media id the sections name. Use `jsonb_path_query(data, …)` over the paths `$.imageId`, `$.iconId`, `$.placeholderImageId`, `$.imageIds[*]` and `$.items[*].iconId`, plus `pg.seo_share_image_id`.
+     4. `media_json`: `id → {id, path, alt, width, height}` for those ids. `path`, not `url`: the site builds the public URL (S10, phase 5).
+     5. `products_json`: `id → ProductDto`, for the products any section can show:
+        - the `selected` ids
+        - the `category` sources' categories
+        - the featured ones, if any section is `featured`
+        - the favorite ones, if any section is `favorite`
+
+        Each `ProductDto` has `{id, slug, title, description, price, weight, calories, available, featured, favorite, image, categories}`. Its `categories` are ordered by `position, name`, each `{id, name, slug}`.
+     6. `blog_categories`: `{id, name, slug}` for the `news` sections.
+     7. The result: `{id, slug, title, seo: {title, description, shareImage}, sections: [...]}`, each section `{id, type, title, ...}` built with `case type when 'image-banner' then … end`.
+   - **Per type,** exactly the fields of the site's DTOs (`frontend/src/shared/api/schema.ts`: `ImageBannerSectionDto`, …), camelCase, so phase 7's mapper stays thin:
+     - **`products`:**
+       - `featured` and `favorite`: available products by `title, id`
+       - `category`: the category's available products by `title, id`
+       - `selected`: the editor's order, via `jsonb_array_elements_text(...) with ordinality`, dropping missing and unavailable products
+       - `layout` defaults to `slider`
+     - **Missing references:** a missing single reference becomes `null`; a missing list entry is left out.
+     - **Defaults when a key is missing:** `news.layout` `slider`, `contact.showForm` `false`, `promo.invertLayout` `false`, and every optional field `null`.
+   - **The order of rows inside `jsonb_agg`** needs `jsonb_agg(x order by …)`; without it the order is unspecified.
+2. **`public.place_order(…) returns jsonb`.** A port of `priceOrder` + `OrdersService.create`; invoker; **`service_role` only** (S6).
+   - **Typed parameters, not one jsonb blob,** so the generated types check the route handler's call:
+     - `p_user_id uuid` (`null` = guest; the handler takes it from `getClaims()`, never from the body)
+     - `p_items jsonb` (`[{productId, quantity}]`)
+     - `p_name text`, `p_email text`, `p_phone text`
+     - `p_shipping_method public.shipping_method`
+     - `p_address text` and `p_comments text`
+   - **Steps:**
+     1. **Validate the lines:**
+        - a JSON array of 1–50 elements
+        - each `productId` a uuid (compare lowercased) and `quantity` an integer 1–99
+        - no product twice
+
+        Otherwise `INVALID_ITEMS` (22023), with the reason in the detail. The handler's yup check comes first; this is the last line.
+     2. **A signed-in buyer** must have a profile and not be banned; otherwise `ACCOUNT_INACTIVE` (Nest: 401 "never a silent guest order").
+     3. **Price from the database:** `jsonb_array_elements(p_items) with ordinality` left-joined to `product`.
+        - If any line's product is missing or unavailable, raise `PRODUCTS_UNAVAILABLE` (errcode `P0001`).
+        - Its `detail` is the JSON `[{"field": "items.<i>.productId", "messages": ["product is not available"]}]`, with **every** bad line and a 0-based `i`, as Nest. The handler maps it to 409 with these `details` (S7).
+     4. **Insert:**
+        - the order: trimmed strings; `address` `null` for pickup; empty `comments` → `null`; status `new`; `subtotal` = Σ line totals
+        - its items: `position` = the line index, `title` and `unit_price` copied, `line_total` = price × quantity
+        - one function call = one transaction, so the order and its items are stored together or not at all
+     5. **Return the order as `OrderDto`:** `{id, number, status, shippingMethod, name, email, phone, address, comments, subtotal, createdAt, items: [{productId, title, unitPrice, quantity, lineTotal}]}`. The handler builds both emails from it.
+   - **Grants:** `revoke … from public, anon, authenticated` is already the default, so `grant execute … to service_role` only.
+3. **Status transitions: `private.check_order_status()` + trigger `check_status`** on `customer_order`: `before update of status … for each row when (old.status is distinct from new.status)`.
+   - **`ORDER_TRANSITIONS`:**
+     - `new` → `processing` or `declined`
+     - `processing` → `completed` or `declined`
+     - `declined` and `completed` are final
+   - **Anything else** is `INVALID_TRANSITION` (`check_violation`, detail `An order can't go from "x" to "y"`). This applies to `service_role` too.
+   - **Concurrency, corrected from the old text:**
+     - The row lock makes the second of two concurrent updates see the first one's status as `OLD`.
+     - **But the second update still succeeds if its move is valid from the new status.** Example: A moves `new → processing` while B moves `new → declined`; B then goes `processing → declined`, which is valid.
+     - Nest refused that with 409 `ORDER_STATUS_CHANGED` (a conditional update on the status it had read).
+     - **Phase 8 keeps that:** the admin updates with `.update({ status }).eq('id', id).eq('status', previousStatus)`; 0 rows → "the order changed, reload". Note it in phase 8.
+4. **`public.submit_contact(p_name text, p_email text, p_message text) returns jsonb`.** Invoker, **`service_role` only**.
+   - Trims, inserts, and returns `{id, createdAt}`.
+   - The table's checks (non-empty name, the email pattern, the 1–5000 length) refuse bad input with `23514`; the handler validates first anyway.
+5. **Rate limits (S16):**
+   - **The table `private.rate_limit`:** `key text primary key` (a SHA-256 hex of the real key, so no IPs or emails are stored), `window_start timestamptz`, `hits integer`.
+   - **`public.hit_rate_limit(p_key text, p_max integer, p_window interval) returns boolean`:** invoker, `service_role` only, true = allowed.
+     - **One statement, a fixed window:**
+       ```sql
+       insert into private.rate_limit as r (key, window_start, hits)
+       values (encode(extensions.digest(p_key, 'sha256'), 'hex'), now(), 1)
+       on conflict (key) do update
+         set hits = case when r.window_start + p_window <= now() then 1 else r.hits + 1 end,
+             window_start = case when r.window_start + p_window <= now() then now() else r.window_start end
+       returning hits <= p_max;
+       ```
+     - **Access:** `grant usage on schema private to service_role` and `grant select, insert, update, delete on private.rate_limit to service_role`. `service_role` bypasses RLS, but not missing grants.
+     - **Housekeeping:** delete rows whose window ended over a day ago, either in the same function (cheap with few rows) or from the keep-alive route (phase 7).
+   - **Keys and numbers** (the handlers' job, phase 7):
+     - `order:user:<id>` (signed in) or `order:ip:<ip>` (guest): 10 per hour
+     - `contact:<ip>:<lowercased email>`: 5 per hour
+     - as Nest: a request counts even if it then fails
+   - **`extensions.digest`:** `pgcrypto` is installed in `extensions` locally (checked 2026-12-01). The built-in `sha256(convert_to(p_key, 'UTF8'))` works too, with no extension.
+6. **Reordering (D9):** a port of `applyOrder`. Invoker; executable by `authenticated`.
+   - **Functions:**
+     - `reorder_page_sections(p_page_id uuid, p_ids uuid[])`
+     - `reorder_menu_items(p_menu_id uuid, p_group public.menu_item_group, p_ids uuid[])` (scope = a menu's group, as Nest)
+     - `reorder_product_categories(p_ids uuid[])` (all categories)
+   - **Each one:**
+     1. `if not public.is_staff()` → `FORBIDDEN` (`42501`). RLS would also stop the update, but silently.
+     2. Lock the scope's rows: `select … where <scope> order by id for update` (a fixed order, so two reorders can't deadlock).
+     3. If `p_ids` isn't exactly that set (same size, no duplicates, no strangers), raise `ORDER_MISMATCH` (`P0001`, "The list has changed; reload it and try again").
+     4. One update:
+        ```sql
+        update public.page_section s set position = o.pos - 1
+        from unnest(p_ids) with ordinality as o(id, pos)
+        where s.id = o.id;
+        ```
+   - Return `void`; the admin refetches the list.
+7. **Categories for the admin** (`admin-products.service.ts` / `admin-blog-posts.service.ts`):
+   - **`set_product_categories(p_product_id uuid, p_category_ids uuid[])` and `set_blog_post_categories(p_post_id uuid, p_category_ids uuid[])`:** invoker, `authenticated`, staff check first.
+     - Delete the links not in the list, insert the missing ones (`on conflict do nothing`); an empty array clears them.
+     - An unknown category id fails on the foreign key (`23503`); map it to "category not found" in the admin.
+   - **Read views `admin_product` and `admin_blog_post`:** `with (security_invoker = on)`, so the base tables' RLS applies to the caller. Each is `select p.*, coalesce(array_agg(...), '{}') as category_ids` from one table plus a correlated subquery.
+     - Grant `select` to `authenticated`: views start closed like tables, and the staff-only rows come from RLS.
+     - The admin lists and edits through these.
+     - **Phase 8 to verify:** a simple view stays auto-updatable for its plain columns (`category_ids` is read-only), so `update` through `admin_product` may work directly. Otherwise the lifecycle callback updates `product`.
+8. ~~**Optional: `audit_log`.**~~ **Moved to phase 8, step 6** (user, 2026-12-01).
+9. **Types:** `npm run db:types`. The new RPCs and the two views appear; check the arguments read well in TypeScript (e.g. `p_items: Json`).
+10. **pgTAP `supabase/tests/logic/`:**
+    - **`010_grants` (`tests/rls`):**
+      - `function_privs_are` for every new function: `get_page` for anon and authenticated; `place_order`, `submit_contact` and `hit_rate_limit` for none of them; reorder and categories for authenticated only
+      - `table_privs_are` for the two views
+    - **`070_get_page.test.sql`:**
+      - every one of the 10 section types, with its fields and defaults
+      - a deleted media item → `null`; a deleted product in `selected` → left out, the order kept
+      - unavailable products left out of every source
+      - the `category`, `featured` and `favorite` orders by title
+      - a draft, a scheduled and an unknown slug → `null`, also for an editor
+      - the SEO share image
+      - sections in `position, id` order
+    - **`080_place_order.test.sql`:**
+      - prices and totals from the database, even if the lines carry a `price`
+      - one bad line and two bad lines → `PRODUCTS_UNAVAILABLE` with the right `items.<i>.productId`, and nothing inserted
+      - 0 and 51 lines, quantity 0 and 100, and a duplicate product → `INVALID_ITEMS`
+      - a banned user → `ACCOUNT_INACTIVE`
+      - a guest order has `user_id` `null`
+      - a pickup order with an address stores `null`
+      - anon and authenticated can't execute it
+    - **`090_order_status.test.sql`:** every allowed move (4) and refused move (12 = the other pairs) from each status, `service_role` included.
+    - **`100_contact_rate_limit.test.sql`:**
+      - `submit_contact` stores trimmed values
+      - `hit_rate_limit`: allowed up to `max`, refused after, allowed again in a new window (move `window_start` back to test)
+      - the table stores a hash, not the key
+    - **`110_reorder_categories.test.sql`:**
+      - a reorder sets positions 0…n-1
+      - a missing, extra or foreign id → `ORDER_MISMATCH`, positions unchanged
+      - a customer → `FORBIDDEN`
+      - `set_*_categories` replaces the set and clears it with `{}`
+      - the views show `category_ids` to staff and nothing to a customer
+11. **Done when:**
+    - all the tests above pass, along with `db lint`, the types check and both smoke scripts
+    - `select public.get_page('home')` returns the seeded home page with resolved products and media
+    - the plan's phase 7 and 8 notes are updated: the route-handler error mapping, `.eq('status', previous)`, the views
+
+- ✅ **Done (2026-12-01)**, implemented by Claude at the user's request:
+  - **Migrations `20261201110000`–`110400`:**
+    - `set_user_role_private`: step 0
+    - `get_page`
+    - `orders_logic`: `place_order` and the status trigger
+    - `contact_rate_limit`: `submit_contact`, `private.rate_limit` and `hit_rate_limit`
+    - `admin_helpers`: three reorder functions, two category setters, two views
+  - **pgTAP:**
+    - `supabase/tests/logic/070`–`110`: **111 assertions**
+    - `010_grants` extended to 94: every new function's execute rights, "no `security definer` in `public`", "only `has_role` and `is_staff` executable by `PUBLIC`", and the views
+    - `005_auth` updated for step 0
+    - **391 in all,** passing with and without the seed
+    - checked by deliberately breaking three rules (the `available` filter in `get_page`, the unavailable-line check in `place_order`, the status trigger): the tests caught each
+  - **`npm run logic:smoke`** (`scripts/logic-smoke.mjs`, 10 checks): the same functions through PostgREST, including the error shape the site and admin map.
+    - `error.message` is the code.
+    - `error.details` is the sentence, or the JSON list of bad lines for `PRODUCTS_UNAVAILABLE`.
+    - `error.code` is the SQLSTATE.
+  - **Deviations:**
+    - **`place_order`'s parameters:** `p_user_id` is the **last** parameter, `default null`. The generated types then make it optional (`p_user_id?: string`); as a first, required parameter it was a `string` that couldn't be `null` for guests.
+    - **A line with any key besides `productId` and `quantity`** (e.g. a client `price`) is refused with `INVALID_ITEMS`, as Nest's `forbidNonWhitelisted`, not silently ignored.
+    - **`ORDER_TOO_LARGE`** (22003) is new. The money columns are `integer`, and the largest allowed price × 99 overflows them; the total is computed as `bigint` and refused cleanly.
+    - **Status transitions:** the plan's "4 allowed, 12 refused" is 4 allowed and **8** refused: 12 pairs of different statuses in all.
+    - **The admin views** filter `where is_staff()` as well, so customers get no rows (the data is public anyway).
+    - **`hit_rate_limit`** deletes counters older than 2 days on each call, never the current key's row (one statement can't both delete and update a row). Windows must be at most a day.
+  - **Found while building:**
+    - **The explicit `available` filter in `get_page` matters only for staff.** For anon, RLS already hides unavailable products; the "editor gets exactly what anon gets" test is the one that guards it.
+    - **`products` with source `featured` or `favorite`** show the seeded products too, so tests filter to their own fixtures (`gp-…`).
+  - **Carried over:**
+    - **Phase 7:** the route handlers' error mapping and rate-limit keys (step 5 below).
+    - **Phase 8:** the RPCs and views for the resources (step 2 below).
+    - **Step 8 (`audit_log`)** moved to phase 8 (user, 2026-12-01).
 
 ### 5. Media and emails
 
@@ -790,6 +973,17 @@ These are the editor and admin rights of Nest decision D6, unchanged.
      - change password and email use `updateUser` (S8)
      - verify-email and reset-password use the `/auth/confirm` route handler and the existing pages
 5. **Route handlers:** `app/api/orders/route.ts` and `app/api/contact/route.ts` (S6, S7), each with a Jest test. Mock Supabase and Mailgun; cover the 409 mapping, the rate limit and the guest vs. signed-in user id.
+   - **Calls (phase 4):**
+     - `hit_rate_limit({ p_key, p_max, p_window: '1 hour' })` first: false → 429. Keys: `order:user:<id>` or `order:ip:<ip>` (10), `contact:<ip>:<lowercased email>` (5).
+     - Then `place_order({ p_items, p_name, …, p_user_id })` with the **secret key**. `p_user_id` comes from `getClaims()`; leave it out for guests.
+     - The returned order (Nest's `OrderDto`) feeds the emails.
+   - **Error mapping** (`error.message` is the code):
+     - `PRODUCTS_UNAVAILABLE` → 409 with `details: JSON.parse(error.details)`
+     - `INVALID_ITEMS` → 400
+     - `ACCOUNT_INACTIVE` → 401
+     - `ORDER_TOO_LARGE` → 400
+     - SQLSTATE `23514` (a table check) → 400
+     - anything else → 500, without the database message
 6. **Sanitizing:** `src/shared/lib/sanitize.ts` (S11), called in the `Product` and `Page` mappers. The render sites are `ContentBlock`, `ProductCard`, `VideoWidget`, `ContactUs` and `ImageBanner`.
 7. **Keep-alive:** `app/api/keep-alive/route.ts` (protected by `CRON_SECRET`, one cheap select) and a daily cron in `vercel.json` (S2).
 8. **Done when:**
@@ -808,14 +1002,40 @@ These are the editor and admin rights of Nest decision D6, unchanged.
      - categories via `set_*_categories`
      - reordering via `reorder_*`
      - the excerpt on blog save
-     - order status as a plain `update` (the trigger refuses bad moves; show its message)
+     - order status as a plain `update`, made conditional:
+       - `.update({ status }).eq('id', id).eq('status', previousData.status)`; 0 rows → "the order changed, reload" (Nest's `ORDER_STATUS_CHANGED`)
+       - the trigger refuses bad moves with `INVALID_TRANSITION` and a readable `details`
+     - **Phase 4 functions:**
+       - `reorder_page_sections`, `reorder_menu_items` (per menu and group) and `reorder_product_categories`: `ORDER_MISMATCH` → "the list changed, reload"
+       - `set_product_categories` and `set_blog_post_categories`
+       - `set_user_role` (`FORBIDDEN`, `OWN_ACCOUNT`)
+     - **Views:** products and posts are read through `admin_product` / `admin_blog_post` (with `category_ids`). Check whether `ra-supabase-core` can also write through them; they're auto-updatable except `category_ids`, but only `select` is granted so far.
 3. **Media:** a browser resize and re-encode (canvas or `browser-image-compression`), then `storage.from('media').upload`, then the row insert. Deleting removes the object, then the row.
 4. **Users:** a list from `profiles`; role edits for admins; block and unblock through `supabase.functions.invoke('admin-users')`. The Edge Function checks the caller's `user_role = admin` before calling `auth.admin.updateUserById(id, { ban_duration })`.
 5. **Dashboard:** new orders and unhandled messages through `getList` counts.
-6. **Done when:**
+6. **Audit log** (moved from phase 4, step 8, by the user on 2026-12-01). It replaces Nest's D11 log lines: who changed what in the admin, and when.
+   - **Migration:**
+     - **`private.audit_log`:** id, `at` (default `now()`), `actor` (`auth.uid()`, `null` for `service_role`), `table_name`, `record_id`, `operation` (`insert`, `update`, `delete`), and for updates `changed_columns text[]` (names only).
+     - **Never the row's values,** so no emails, phones or messages end up in it.
+   - **One trigger function** `private.write_audit_log()`:
+     - `after insert or update or delete … for each row` on the admin-written tables: content, menus, settings, media, profiles (roles), `customer_order` (status) and `contact_submission`
+     - for updates, `changed_columns` = the keys whose values differ between `to_jsonb(old)` and `to_jsonb(new)`, without `updated_at`
+     - it runs as `security definer` in `private`, so the writers need no rights on the log
+   - **Reading:** a view `public.admin_audit_log` (`security_invoker`) that only admins can see.
+     - Its rows come from a `select` policy on `private.audit_log` for `has_role('admin')`; grant `usage` on `private` and `select` on the table to `authenticated`.
+     - It's read-only: nobody writes to the log but the trigger.
+   - **Retention:** delete entries older than 90 days. Do it in the keep-alive route (phase 7) or a scheduled job; keep it out of the trigger, which runs on every write.
+   - **Admin screen:** a read-only list (time, actor name from `profiles`, table, record, operation and changed columns) with filters by table and actor.
+   - **pgTAP:**
+     - each operation on each audited table writes exactly one entry, with the right actor and changed columns
+     - no values stored
+     - customers and editors read nothing; an admin reads all
+     - nobody can insert, update or delete entries directly
+7. **Done when:**
    - Vitest is green for `money`, `sections` and the new callbacks
    - as an editor: edit a product image, reorder menu items, edit a page section, and see the result on the site
    - as an editor, the users screen is hidden and the API refuses it
+   - as an admin, those edits appear in the audit log with the editor as the actor
 
 ### 9. Deploy (new domain, no cutover: S17)
 

@@ -11,7 +11,8 @@
     "db:types": "node scripts/db-types.mjs",
     "auth:smoke": "node scripts/auth-smoke.mjs",
     "format:check": "prettier --check scripts",
-    "rls:smoke": "node scripts/rls-smoke.mjs"
+    "rls:smoke": "node scripts/rls-smoke.mjs",
+    "logic:smoke": "node scripts/logic-smoke.mjs"
   },
   "devDependencies": {
     "@supabase/supabase-js": "2.119.0",
