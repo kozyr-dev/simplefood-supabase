@@ -1080,7 +1080,7 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
     - **STARTTLS is required only when logging in** without implicit TLS (provider SMTP on 587). Local Mailpit has neither.
     - **The visual check happened in phase 5:** the production build turned out to need no Nest API (its pages render on demand), so the image check above replaces "phase 7's browser run" for images.
   - **Found while building:**
-    - **`npm audit`** lists 7 existing advisories in the site's dependencies, none from this phase. The serious one is in `next` 16.2.0 itself (critical: denial of service with Server Components). **Doing phase 7 step 1 (upgrade Next) early is recommended**, before any deploy.
+    - **`npm audit`** lists 7 existing advisories in the site's dependencies, none from this phase. The serious one is in `next` 16.2.0 itself (critical: denial of service with Server Components). **Doing phase 7 step 1 (upgrade Next) early is recommended**, before any deploy. Done on 2026-12-01 (16.4.6; see phase 7 step 1).
     - **Next 16 warns that it inferred the workspace root:** there are two lockfiles (root and `frontend/`). It's harmless locally. In phase 9, set the Vercel project's root directory to `frontend/`, or set `outputFileTracingRoot` / `turbopack.root`.
     - **The old `frontend/.next`** (the VPS build carried over from phase 0) is gone, replaced and then removed by the build check.
   - **Carried over:**
@@ -1117,6 +1117,12 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
 ### 7. Site (`frontend/`)
 
 1. **Upgrade Next** 16.2 → the current 16.x (carried-over audit item).
+   - ✅ **Done early (2026-12-01)**, after phase 5, at the user's request: `next` and `eslint-config-next` 16.2.0 → **16.4.6** (npm `latest`, released 2026-11-09), `react` and `react-dom` 19.2.4 → **19.2.9**, all pinned exactly.
+     - **Clears** the `next` advisories (critical: denial of service with Server Components; also proxy bypasses, cache poisoning, image optimizer DoS; fixed in 16.4.5+) and those in Next's own `postcss` and `sharp`.
+     - **Breaking changes checked** in the installed docs (`upgrading/version-16.md`, the 16.3/16.4 version histories): the removed flags `experimental.viewTransition` / `appNewScrollHandler` and the `unstable_*` APIs aren't used here. Nothing to change in code.
+     - **New in 16.3+:** `next dev` writes a managed "agent rules" block into `frontend/AGENTS.md` when it detects a coding agent (`agentRules`, on by default). `frontend/.claude/CLAUDE.md` already says the same; commit the file if it appears, or set `agentRules: false`.
+     - **Verified:** lint, typecheck, Jest (112), `next build`, and `next start` serving a Storage PNG from the local stack as WebP (a year's cache, `MISS` then `HIT`; another bucket and `q=90` refused with 400).
+     - **Still open:** `npm audit` lists 26 transitive advisories (1 critical: `cross-spawn` under ESLint/Jest, Windows only). All are in dev or build tools (ESLint, Jest, `sass`, `postcss`), none in code the site serves, and `npm audit fix` (no `--force`, lockfile only) fixes them all.
 2. **Supabase clients:**
    - `src/shared/supabase/{client,server}.ts` (browser and server clients from `@supabase/ssr`)
    - `proxy.ts` at the root (session refresh with `getClaims()`, cache headers copied)
