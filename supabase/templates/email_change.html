@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Підтвердження зміни email</title>
+</head>
+<body style="margin:0;padding:24px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222">
+<h2>Підтвердження зміни email</h2>
+<p>Щоб змінити адресу email акаунта SimpleFood на {{ .NewEmail }}, відкрийте посилання. Воно діє 1 годину і спрацює лише один раз. Цей лист надіслано на обидві адреси: зміна набуде чинності, коли її підтвердять обидві.</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&amp;type=email_change&amp;next=/account">Підтвердити зміну</a></p>
+<p style="color:#888">Якщо ви не змінювали адресу, не відкривайте посилання і змініть пароль акаунта.</p>
+<p style="margin-top:32px;color:#888;font-size:13px">SimpleFood</p>
+</body>
+</html>

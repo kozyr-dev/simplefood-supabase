@@ -680,7 +680,8 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
-      [_ in never]: never;
+      has_role: { Args: { r: Database["public"]["Enums"]["user_role"] }; Returns: boolean };
+      is_staff: { Args: Record<PropertyKey, never>; Returns: boolean };
     };
     Enums: {
       menu_item_group: "main" | "list";

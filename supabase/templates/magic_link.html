@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вхід до SimpleFood</title>
+</head>
+<body style="margin:0;padding:24px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222">
+<h2>Вхід до SimpleFood</h2>
+<p>Щоб увійти до акаунта SimpleFood без пароля, відкрийте посилання. Воно діє 1 годину і спрацює лише один раз.</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&amp;type=email&amp;next=/account">Увійти</a></p>
+<p style="color:#888">Якщо ви не просили посилання для входу, просто проігноруйте цей лист.</p>
+<p style="margin-top:32px;color:#888;font-size:13px">SimpleFood</p>
+</body>
+</html>

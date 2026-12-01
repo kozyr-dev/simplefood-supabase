@@ -85,7 +85,7 @@ simplefood/                     one git repo (new), GitHub
   - They also send the emails through Mailgun.
 - **Next server components to Supabase** through `@supabase/ssr` (cookies). `proxy.ts` refreshes the session with `getClaims()`.
 - **Admin to Edge Function `admin-users`**, for blocking and unblocking accounts (needs the Auth admin API).
-- **Supabase Auth to Mailgun SMTP**, for signup confirmation, password reset and email change.
+- **Supabase Auth's built-in mailer** (S15 addendum: team members' addresses only, 2 per hour), for signup confirmation, password reset and email change.
 
 **Regions:** Supabase `eu-west-1` (Ireland; the project was created there, and a region can't be changed afterwards) and Vercel functions in `dub1` (Dublin), next to the database.
 
@@ -161,9 +161,17 @@ simplefood/                     one git repo (new), GitHub
 
   Auth limits use Supabase's built-in settings and CAPTCHA.
 - **S17 No cutover** (user, 2026-11-20). Phase 9 is a deploy to a new Vercel domain. The original stays live, and the two never share data after the one-time import.
-- **S15 addendum (open, decide in phase 2):** a `vercel.app` domain can't carry Mailgun DNS records. The options are:
-  - Mailgun's **sandbox** domain, which only reaches up to 5 authorized recipients (fine for a demo, but strangers can't confirm sign-ups)
-  - a new sending subdomain on a domain the user controls (a DNS change: needs the user's go-ahead, per I4)
+- **S15 addendum (decided by the user, 2026-11-30): Supabase's built-in mailer for Auth emails** ("just a learning project"). No custom SMTP, no Mailgun for Auth, no DNS change. Its limits (Supabase docs, checked 2026-11-30):
+  - it only delivers to the **email addresses of the Supabase organization's team members**; other addresses fail with `email_address_not_authorized`
+  - **2 emails per hour for the whole project**; over that, `429 over_email_send_rate_limit`
+  - custom templates still work without custom SMTP
+
+  **Consequences on the live site:**
+  - a stranger's sign-up and password reset fail
+  - imported customers can still sign in with their passwords (phase 6 marks them confirmed)
+  - phase 7 shows a clear message for those two errors
+
+  Switching to Mailgun SMTP later is a settings change, not a code change. **Order and contact emails** (phase 5) can't use the Auth mailer: decide in phase 5 between the Mailgun sandbox (up to 5 authorized recipients) and no emails.
 
 All S1–S17 decisions were confirmed by the user on 2026-11-20.
 
@@ -181,7 +189,7 @@ All S1–S17 decisions were confirmed by the user on 2026-11-20.
 - **Not verified yet** (check at the phase that needs it):
   - which Postgres version new Supabase projects get (S14)
   - whether Auth accepts v7 user ids (S14)
-  - the exact names of the "secure password change" and security-notification email settings (S8)
+  - ~~the exact names of the "secure password change" and security-notification email settings (S8)~~ checked in phase 2: `secure_password_change`, `require_current_password`, `[auth.email.notification.password_changed|email_changed]`
   - Vercel Hobby limits: cron frequency, the function region setting and image-optimization quota (S2, S10)
   - the `ra-supabase-core` provider options and how it handles views and RPCs (phase 8)
 
@@ -339,14 +347,166 @@ These are the editor and admin rights of Nest decision D6, unchanged.
 
 ### 2. Auth
 
-1. The `custom_access_token_hook` (reads `profiles.role`), granted to `supabase_auth_admin` only, and enabled in `config.toml` and the dashboard.
-2. Helpers: `has_role(app_role)` and `is_staff()` (`stable`, `security definer`, `set search_path = ''`).
-3. Settings from S8, in both `config.toml` and the dashboard:
-   - **Site URL** and **redirect URLs:** localhost, the Vercel preview pattern and production.
-   - **Custom SMTP** (Mailgun, S15).
-   - **Turnstile:** site key on the site, secret in Supabase.
-4. Email templates in Ukrainian (confirm signup, reset password, change email), each linking to `/auth/confirm` (PKCE).
-5. **Done when:** locally (Mailpit/Inbucket), sign-up → confirm link → sign-in works, the JWT carries `user_role`, and reset password works.
+**Scope:** everything here runs and is tested against the **local** stack. The site's `/auth/confirm` route and the forms come in phase 7. The remote project's auth settings are set in phase 9 (step 2), together with SMTP.
+
+**Checked (2026-11-30):**
+- the Supabase docs (Context7): the auth hooks and RBAC guides, the email templates, password security
+- the `config.toml` that CLI 3.2.0 generated
+- npm: `@supabase/supabase-js` 2.120.0, `@supabase/ssr` 0.12.7
+
+**Concepts (new to this project):**
+- **Auth hook:** a Postgres function that Supabase Auth calls every time it issues an access token (sign-in, refresh). It gets `{user_id, claims, …}` and returns `{claims}`. Whatever it adds to `claims` ends up in the JWT, and RLS reads it with `auth.jwt()`.
+- **Where a role must never come from:** `user_metadata` (`raw_user_meta_data`), because users can edit it themselves through `updateUser({ data })`. Roles live in `profiles.role` only. `handle_new_user` reading the *name* from it is fine.
+- **The `role` claim** is Postgres's role (`authenticated`), so ours is called `user_role`.
+
+1. **Migration `…_auth_roles.sql`: the access-token hook (S9).**
+   - `private.custom_access_token_hook(event jsonb) returns jsonb`:
+     - `stable`, `security definer`, `set search_path = ''`
+     - reads `profiles.role` for `(event ->> 'user_id')::uuid`
+     - sets `claims.user_role`; JSON `null` if there's no profile
+     - returns the event with the new claims, keeping every other claim
+     - must never raise: an error in the hook blocks every sign-in
+   - **Placement:** in `private`, like the other internal functions, so it's never exposed through PostgREST. The docs put it in `public`; either works once execute is revoked.
+   - **`security definer`** (owned by `postgres`, which owns `profiles`, so RLS doesn't filter it). This is the docs' self-hosting variant. The other docs variant (a `supabase_auth_admin` policy on `profiles`) would add a policy that every phase 3 test has to account for.
+   - **Grants:**
+     ```sql
+     grant usage on schema private to supabase_auth_admin;
+     grant execute on function private.custom_access_token_hook(jsonb) to supabase_auth_admin;
+     revoke execute on function private.custom_access_token_hook(jsonb) from public, anon, authenticated;
+     ```
+   - **`config.toml`:**
+     ```toml
+     [auth.hook.custom_access_token]
+     enabled = true
+     uri = "pg-functions://postgres/private/custom_access_token_hook"
+     ```
+2. **Same migration: role helpers for the RLS policies.**
+   - `public.has_role(r public.user_role) returns boolean`: `coalesce(auth.jwt() ->> 'user_role', '') = r::text`.
+   - `public.is_staff()`: `has_role('editor') or has_role('admin')`.
+   - Both `stable`, `set search_path = ''`, **`security invoker`**. They only read the JWT, never a table, so they don't need definer rights. They live in `public` because the policies run as `anon` / `authenticated`, which have no usage on `private`. Calling them as an RPC only tells callers their own role.
+   - **Phase 3 tip:** write `(select public.is_staff())` in policies, so Postgres evaluates it once per query, not once per row.
+   - Run `npm run db:types` afterwards: both functions appear in the generated `Functions`.
+3. **`config.toml` `[auth]` (S8).**
+
+   | Setting | Value | Why |
+   |---|---|---|
+   | `site_url` | `"http://localhost:3000"` | the links in emails; `next dev` serves on `localhost`, and cookies are per host, so use one name everywhere |
+   | `additional_redirect_urls` | `["http://localhost:3000/**"]` | the templates use `{{ .SiteURL }}`, so this matters only for an explicit `redirectTo` |
+   | `jwt_expiry` | `900` | 15 min, as today |
+   | `enable_refresh_token_rotation` / `refresh_token_reuse_interval` | `true` / `10` | the defaults (reuse detection) |
+   | `minimum_password_length` | `8` | `PASSWORD_MIN_LENGTH` in the API and the site |
+   | `password_requirements` | `""` | the API had none |
+   | `[auth.email] enable_confirmations` | `true` | |
+   | `double_confirm_changes` | `true` | secure email change |
+   | `secure_password_change` | `false` | see "deviation" below |
+   | `require_current_password` | `true` | the account form already asks for the current password |
+   | `max_frequency` | `"60s"` | the hosted default; stops resend spam |
+   | `otp_expiry` | `3600` | 1 h, as the reset link today. One value covers all email links (max 86 400): the signup link drops from 48 h to 1 h, and the site gets a "send again" (`auth.resend`) in phase 7 |
+
+   - **Deviation from S8 (password change):**
+     - `secure_password_change` emails a one-time code (`reauthenticate()` → `nonce`), a new flow and template.
+     - `require_current_password` (supabase-js ≥ 2.102: `updateUser({ password, current_password })`) keeps today's form.
+     - A recovery-link session may set a password without the current one, which is what reset needs.
+   - **Turnstile:** `[auth.captcha]` stays commented out until phase 7, when the forms send `captchaToken`. With it on, every sign-up and sign-in without a token fails, including the phase 2 smoke test. The widget is created in phase 7 (hostnames: `localhost` and the Vercel domain).
+4. **Email templates, Ukrainian (S8, S15): `supabase/templates/*.html`.** Port the wording and layout from `api/src/users/templates/account-emails.ts` and `api/src/mail/templates/format.ts`.
+
+   | `config.toml` section | File | Link / content |
+   |---|---|---|
+   | `[auth.email.template.confirmation]` | `confirmation.html` | `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email&next=/account` |
+   | `[auth.email.template.recovery]` | `recovery.html` | `…&type=recovery&next=/reset-password` |
+   | `[auth.email.template.email_change]` | `email_change.html` | `…&type=email_change&next=/account`; may name `{{ .NewEmail }}` |
+   | `[auth.email.template.magic_link]` | `magic_link.html` | `…&type=email&next=/account`. Unused by the site, but anyone can request one through the API, so it shouldn't go out in English with a supabase.co link |
+   | `[auth.email.notification.password_changed]` | `password_changed.html` | today's `passwordChangedEmail` notice |
+   | `[auth.email.notification.email_changed]` | `email_changed.html` | today's `emailChangedEmail`, sent to the old address. Like today, don't name the new address: leave `{{ .Email }}` out |
+
+   - **Each template section** has `subject = "…"` and `content_path = "./supabase/templates/<file>.html"`. That path form is what CLI 3.2.0's generated comments use; newer docs show `./templates/…`, so check which one the CLI resolves (`db:stop` + `db:start`, then look at an email in Mailpit).
+   - **Links:**
+     - `next` is hard-coded per template, not taken from `{{ .RedirectTo }}`. Phase 7's `/auth/confirm` still accepts only a relative path (`/…`, not `//…`), so it can't be an open redirect.
+     - No `{{ .ConfirmationURL }}`: it points at supabase.co.
+   - **Trade-off:**
+     - Today's links carry the token in `#token=` (never sent to a server).
+     - `token_hash` is a query parameter, so it can reach Vercel's request logs.
+     - It's single-use and spent within a second by `/auth/confirm`. Accept it.
+   - **The email-change template:** with `double_confirm_changes`, both addresses get it. Check in Mailpit that both links verify.
+   - Applying template or `config.toml` changes needs `npm run db:stop && npm run db:start`, not just `db:reset`.
+5. **Mail (S15 addendum): a decision, nothing to configure yet.** Locally, Auth sends everything to **Mailpit** (`[local_smtp]`, http://127.0.0.1:54324); no SMTP setup is needed. Before phase 9, decide how the remote project sends:
+   - **(a) Mailgun sandbox:** no DNS. Only up to 5 authorized recipients get mail, so strangers can't confirm a sign-up.
+   - **(b) A separate Mailgun sending subdomain** on a domain you control (e.g. `mg-sf.kozyr.info`): a DNS change (I4), and its own credentials (I3), not the original's.
+   - **(c) Supabase's built-in mailer:** dev only (team members' addresses, a few per hour). Same limits as (a).
+
+   The decision changes the remote `[auth.email.smtp]` in phase 9, and the order and contact mails in phase 5.
+6. **Test accounts in `seed.sql` (carried over from phase 1).**
+   - **Accounts, all at `example.com` with password `password123`:**
+     - `admin@`, `editor@`, `customer-a@`, `customer-b@`
+     - fixed ids `00000000-0000-4000-8000-0000000009xx`
+   - **The seed is local-only and the repo is public:** never reuse these passwords anywhere.
+   - **How:**
+     - Insert into `auth.users`: `instance_id` `00000000-0000-0000-0000-000000000000`, `aud` and `role` `authenticated`, `encrypted_password` = `extensions.crypt('password123', extensions.gen_salt('bf'))`, `email_confirmed_at` = `now()`, `raw_app_meta_data` `{"provider":"email","providers":["email"]}`, `raw_user_meta_data` `{"name": …}`.
+     - Set the token columns (`confirmation_token`, `recovery_token`, `email_change`, `email_change_token_new`) to `''`, not `null`: Auth fails to load a user whose token columns are `null`.
+     - Insert a matching `auth.identities` row: `provider` `'email'`, `provider_id` = the user id, `identity_data` `{"sub": "<id>", "email": "<email>"}`.
+     - `handle_new_user` creates the profiles. Then `update public.profiles set role = …` for the admin and the editor.
+   - **Check:** sign in as each account through the API (step 8). Raw inserts into `auth` are the least documented part of this phase.
+   - Phase 3's RLS tests use these accounts and their ids.
+7. **pgTAP `supabase/tests/database/005_auth.test.sql`:**
+   - **The hook:**
+     - it returns `user_role` = the profile's role for an existing user, after a role change too
+     - JSON `null` for an unknown `user_id`
+     - every incoming claim is kept
+   - **Privileges:**
+     - `supabase_auth_admin` can execute the hook; `anon`, `authenticated` and `public` can't (`has_function_privilege`)
+     - `anon` has no usage on `private`
+   - **`has_role` / `is_staff`:** under `set local role authenticated` with `set_config('request.jwt.claims', '{"user_role":"editor"}', true)`, check editor, admin, customer and no claim (anon).
+   - Then `supabase db lint --fail-on warning` and `npm run db:types` (CI checks both).
+8. **Smoke test against the running Auth API: `scripts/auth-smoke.mjs`** (Node, `@supabase/supabase-js` as a root dev dependency, local URL and publishable key from `npx supabase status`). Steps:
+   1. `signUp` with a random `…@example.com` address. Expect **no session**: confirmation is on.
+   2. Fetch the confirmation email from Mailpit's API, take `token_hash` from the link, and `verifyOtp({ type: 'email', token_hash })`.
+      - The routes are `GET /api/v1/search?query=to:<address>` and `GET /api/v1/message/<id>`; check them against Mailpit's API page.
+      - This is exactly what phase 7's `/auth/confirm` will do.
+   3. Decode the access token. Expect `user_role = "customer"` and `exp - iat = 900`.
+   4. As the seeded admin (service key), promote the user to `editor`. Then `refreshSession()`: `user_role = "editor"`.
+   5. `resetPasswordForEmail`, then the recovery link (`type: 'recovery'`), then `updateUser({ password })`. Expect a `password_changed` notice in Mailpit.
+   6. `signInWithPassword` with the new password works, and the old one fails.
+   7. `updateUser({ password })` without `current_password` in a normal session fails.
+   8. Sign in as each seeded account.
+
+   Clean up by deleting the user (admin API); the cascade removes its profile. The script isn't part of CI, because it needs the full stack.
+9. **Update the plan:** tick phase 2, record the deviations (`require_current_password`, `otp_expiry` 1 h, Turnstile moved to phase 7) and the S15 decision.
+10. **Done when:**
+    - `db reset`, `db lint`, `db:test` (with `005_auth`) and the types check are green
+    - `auth-smoke.mjs` passes end to end against the local stack
+    - every email in Mailpit is in Ukrainian and links to `localhost:3000/auth/confirm`
+    - the S15 mail option is chosen
+
+- ✅ **Done (2026-11-30)**, implemented by Claude at the user's request:
+  - **Migration `20261130110000_auth_roles.sql`:**
+    - `private.custom_access_token_hook` (as step 1), executable by `supabase_auth_admin` only
+    - `public.has_role(user_role)` and `public.is_staff()`
+  - **`config.toml`:**
+    - the step 3 settings
+    - the hook (`pg-functions://postgres/private/custom_access_token_hook`)
+    - six templates: `confirmation`, `recovery`, `email_change` and `magic_link`, plus the `password_changed` and `email_changed` notifications
+  - **`supabase/templates/*.html`:** Ukrainian, Nest's wording and layout. Links go to `{{ .SiteURL }}/auth/confirm?token_hash=…&type=…&next=…`.
+  - **`seed.sql`:** `admin@`, `editor@`, `customer-a@` and `customer-b@example.com`, password `password123`, ids `…000000000901`–`904`.
+  - **Tests:**
+    - pgTAP `005_auth.test.sql` (18 assertions; 84 in all, with and without the seed)
+    - `npm run auth:smoke` (`scripts/auth-smoke.mjs`, 17 checks against the running stack and Mailpit)
+  - **Tooling:**
+    - root `.prettierrc` for `scripts/`, with `npm run format:check` in CI's `db` job
+    - `@supabase/supabase-js` 2.119.0 (exact) as a root dev dependency, for the smoke script
+  - **Deviations:**
+    - `require_current_password` instead of `secure_password_change` (S8).
+    - **`otp_expiry` 1 h** for every email link; the sign-up link was 48 h. "Send the link again" moved to phase 7.
+    - **Turnstile moved to phase 7.**
+    - **`has_role`/`is_staff` are `security invoker`,** not definer: they read only the JWT.
+    - **S15:** the built-in mailer (see the S15 addendum).
+  - **Found while testing:**
+    - **Email-link sessions skip the current-password check:** a session from an email link (sign-up confirmation, recovery, magic link) may set a password without the current one (documented Auth behaviour). It's needed for reset, and acceptable: the link proves the user owns the inbox.
+    - **Auth refuses `same_password`.**
+    - **Template files are bind-mounted one by one into the local Kong container.** A tool that replaces the file instead of writing into it (`sed -i`, some editors' "safe write") leaves Kong serving nothing. Auth then **silently** sends its English default body with our Ukrainian subject. After editing templates, run `npm run db:stop && npm run db:start`. The smoke script checks every email uses our template.
+    - Postgres can't `set role supabase_auth_admin` in tests, so pgTAP checks the hook's definer and owner, and the smoke script covers the real call from Auth.
+  - **Carried over:**
+    - **Phase 7:** `/auth/confirm` (accepts a relative `next` only), Turnstile, "send the link again", and messages for `email_address_not_authorized` and `over_email_send_rate_limit`.
+    - **Phase 9:** apply the auth settings, hook and templates to the remote project. Check whether `supabase config push` covers them, or set them in the dashboard. No SMTP (S15).
 
 ### 3. RLS and its tests
 
@@ -397,7 +557,7 @@ These are the editor and admin rights of Nest decision D6, unchanged.
    - `next.config.ts`: `remotePatterns` for `<project-ref>.supabase.co/storage/v1/object/public/**`.
    - Remove `output: "standalone"` (Vercel builds it itself) and the `API_URL` env.
 2. **Mail module.** `frontend/src/server/mail/`: the Mailgun HTTP client, plus the order, contact and format templates ported from the API. It never logs addresses or bodies.
-3. **Done when:** a test upload from a script lands in the bucket and shows through `next/image`, and an order email arrives in Mailgun's logs (sandbox or subdomain).
+3. **Done when:** a test upload from a script lands in the bucket and shows through `next/image`, and an order email arrives in Mailgun's logs (sandbox), if order emails are kept (S15 addendum: decide here).
 
 ### 6. Data import (`scripts/import/`, Node + `pg` + `@supabase/supabase-js`)
 
@@ -438,7 +598,8 @@ These are the editor and admin rights of Nest decision D6, unchanged.
    - **Delete:** `app/api/auth/*` and `src/shared/session/{refresh,authFetch}.ts`.
    - **Rework** `src/app/SessionBootstrap`: `onAuthStateChange` fills the zustand store with the profile.
    - **Account forms:**
-     - sign-in and sign-up call supabase-js with `captchaToken`
+     - sign-in and sign-up call supabase-js with `captchaToken`. First create the Turnstile widget (hostnames `localhost` and the Vercel domain) and enable `[auth.captcha]` (`provider = "turnstile"`, `secret = "env(…)"`), moved here from phase 2
+     - a "send the link again" action (`auth.resend`), since email links now last 1 h (phase 2, `otp_expiry`)
      - change password and email use `updateUser` (S8)
      - verify-email and reset-password use the `/auth/confirm` route handler and the existing pages
 5. **Route handlers:** `app/api/orders/route.ts` and `app/api/contact/route.ts` (S6, S7), each with a Jest test. Mock Supabase and Mailgun; cover the 409 mapping, the rate limit and the guest vs. signed-in user id.
@@ -482,7 +643,7 @@ These are the editor and admin rights of Nest decision D6, unchanged.
 2. **Remote setup:**
    - `supabase db push`
    - `supabase functions deploy admin-users`
-   - set the auth settings on the remote project: Site URL = the Vercel URL, redirect URLs, SMTP, hook, templates and Turnstile
+   - set the auth settings on the remote project (phase 2's `config.toml`): Site URL = the Vercel URL, redirect URLs, hook, templates and Turnstile; no SMTP (S15 addendum)
 3. **Import (phase 6)** into the remote project, from the dump file and `api/uploads/`.
 4. **Check on the Vercel URL:** sign in as an imported customer, place an order (guest and customer), reset a password, and edit content in the admin as an editor.
 5. **Done when:** the new site runs on its own domain, the checks pass, and the original site still works unchanged.

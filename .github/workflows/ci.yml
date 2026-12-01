@@ -13,6 +13,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version-file: .nvmrc, cache: npm }
       - run: npm ci
+      - run: npm run format:check
       - run: npx supabase db start
       # plpgsql_check over our functions; warnings fail the build.
       - run: npx supabase db lint --schema public,private --fail-on warning
