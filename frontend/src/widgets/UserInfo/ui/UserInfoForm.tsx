@@ -3,8 +3,8 @@ import { Formik, Form } from "formik";
 import * as Yup from "yup";
 import clsx from "clsx";
 import Image from "next/image";
-import type { ProfileChanges, User } from "@/entities/User";
-import { useUpdateProfile } from "@/features/Auth";
+import type { User } from "@/entities/User";
+import { useUpdateProfile, type ProfileUpdate } from "@/features/Auth";
 import { errorMessage, fieldErrors } from "@/shared/api";
 import { emailField, nameField, phoneField } from "@/shared/lib/validation";
 import { MyTextInput } from "@/shared/ui/forms/FormInputs";
@@ -16,11 +16,11 @@ interface UserInfoFormProps {
   onUpdated: () => void;
 }
 
-type Values = { name: string; phone: string; email: string; address: string; currentPassword: string };
+type Values = { name: string; phone: string; email: string; address: string };
 
 /** Only what changed; an emptied phone or address is cleared (`null`). */
-function changesOf(user: User, values: Values): ProfileChanges {
-  const changes: ProfileChanges = {};
+function changesOf(user: User, values: Values): ProfileUpdate {
+  const changes: ProfileUpdate = {};
   const name = values.name.trim();
   const email = values.email.trim();
   const phone = values.phone.trim() || null;
@@ -28,14 +28,15 @@ function changesOf(user: User, values: Values): ProfileChanges {
   if (name !== user.name) changes.name = name;
   if (phone !== user.phone) changes.phone = phone;
   if (address !== user.address) changes.address = address;
-  if (email !== user.email) {
-    changes.email = email;
-    changes.currentPassword = values.currentPassword;
-  }
+  if (email !== user.email && email !== user.pendingEmail) changes.email = email;
   return changes;
 }
 
-/** The profile. A new email needs the current password; the password itself has its own form. */
+/**
+ * The profile. A new email is confirmed from both the old and the new inbox
+ * before it takes effect (double_confirm_changes), so it needs no password
+ * here; the password itself has its own form.
+ */
 export const UserInfoForm = (props: UserInfoFormProps): JSX.Element => {
   const updateProfile = useUpdateProfile();
   const { openSnackbar } = useSnackbarHook();
@@ -48,17 +49,12 @@ export const UserInfoForm = (props: UserInfoFormProps): JSX.Element => {
         phone: user.phone ?? "",
         email: user.email,
         address: user.address ?? "",
-        currentPassword: "",
       }}
       validationSchema={Yup.object({
         name: nameField(),
         phone: phoneField(),
         email: emailField(),
         address: Yup.string().max(500, "Не більше 500 символів"),
-        currentPassword: Yup.string().when("email", {
-          is: (email: string) => email?.trim() !== user.email,
-          then: (schema) => schema.required("Щоб змінити пошту, введіть поточний пароль"),
-        }),
       })}
       onSubmit={async (values, { setErrors }): Promise<void> => {
         const changes = changesOf(user, values);
@@ -69,7 +65,10 @@ export const UserInfoForm = (props: UserInfoFormProps): JSX.Element => {
         try {
           await updateProfile(changes);
           if (changes.email) {
-            openSnackbar("success", "Пошту змінено: перевірте її, ми надіслали посилання для підтвердження.");
+            openSnackbar(
+              "success",
+              "Щоб змінити пошту, відкрийте посилання з листів, які ми надіслали на стару і на нову адреси.",
+            );
           }
           props.onUpdated();
         } catch (error) {
@@ -79,7 +78,7 @@ export const UserInfoForm = (props: UserInfoFormProps): JSX.Element => {
         }
       }}
     >
-      {({ isSubmitting, values }) => (
+      {({ isSubmitting }) => (
         <Form className="form login-form">
           <table className={styles["user-details-table"]}>
             <tbody>
@@ -89,7 +88,13 @@ export const UserInfoForm = (props: UserInfoFormProps): JSX.Element => {
                 </td>
                 <td>
                   <div className="form-group">
-                    <MyTextInput name="name" type="text" placeholder="Ім’я" className="form-control" autoComplete="name" />
+                    <MyTextInput
+                      name="name"
+                      type="text"
+                      placeholder="Ім’я"
+                      className="form-control"
+                      autoComplete="name"
+                    />
                   </div>
                 </td>
               </tr>
@@ -125,22 +130,6 @@ export const UserInfoForm = (props: UserInfoFormProps): JSX.Element => {
                   </div>
                 </td>
               </tr>
-              {values.email.trim() !== user.email && (
-                <tr>
-                  <td>Поточний пароль (щоб змінити пошту)</td>
-                  <td>
-                    <div className="form-group">
-                      <MyTextInput
-                        name="currentPassword"
-                        type="password"
-                        placeholder="Поточний пароль"
-                        className="form-control"
-                        autoComplete="current-password"
-                      />
-                    </div>
-                  </td>
-                </tr>
-              )}
               <tr>
                 <td>
                   <p className="bold">Адреса доставки</p>

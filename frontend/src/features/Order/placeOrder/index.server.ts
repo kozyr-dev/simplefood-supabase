@@ -6,3 +6,5 @@ import "server-only";
  * the server goes there.
  */
 export { orderConfirmation, orderShopNotification } from "./server/orderEmails";
+export { handlePlaceOrder, ORDER_LIMIT } from "./server/placeOrderRoute";
+export type { PlaceOrderDeps } from "./server/placeOrderRoute";

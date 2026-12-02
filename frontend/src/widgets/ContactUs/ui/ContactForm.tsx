@@ -7,14 +7,16 @@ import { UseSendContactForm } from "@/features/Form/sendContactForm";
 import { errorMessage } from "@/shared/api";
 import { emailField } from "@/shared/lib/validation";
 import { MyTextInput, MyTextArea } from "@/shared/ui/forms/FormInputs";
+import { useCaptcha } from "@/shared/ui/forms/Captcha/Captcha";
 import styles from "./ContactUs.module.scss";
 
 type Status = { ok: true } | { ok: false; message: string } | null;
 
-/** Straight to the API: saved, and the shop gets an email it can reply to. */
+/** To /api/contact: saved, and the shop gets an email it can reply to. */
 export function ContactForm(): React.JSX.Element {
   const [status, setStatus] = useState<Status>(null);
   const sendContactForm = UseSendContactForm();
+  const captcha = useCaptcha();
 
   return (
     <Formik
@@ -25,16 +27,20 @@ export function ContactForm(): React.JSX.Element {
         message: Yup.string().trim().max(5000, "Не більше 5000 символів").required("Обов’язкове поле"),
       })}
       onSubmit={async ({ website, ...values }, { resetForm }): Promise<void> => {
+        if (!captcha.token) return;
         setStatus(null);
         try {
           await sendContactForm(
             { name: values.name.trim(), email: values.email.trim(), message: values.message.trim() },
+            captcha.token,
             website,
           );
           resetForm();
           setStatus({ ok: true });
         } catch (error) {
           setStatus({ ok: false, message: errorMessage(error, "Помилка. Спробуйте пізніше") });
+        } finally {
+          captcha.reset();
         }
       }}
     >
@@ -47,17 +53,24 @@ export function ContactForm(): React.JSX.Element {
             <MyTextInput name="email" type="email" placeholder="Email" className="form-control" autoComplete="email" />
           </div>
           <div className="form-group">
-            <MyTextArea cols={40} rows={4} name="message" placeholder="Повідомлення" className="form-control textarea" />
+            <MyTextArea
+              cols={40}
+              rows={4}
+              name="message"
+              placeholder="Повідомлення"
+              className="form-control textarea"
+            />
           </div>
           <div className={styles.honeypot} aria-hidden="true">
             <label htmlFor="contact-website">Website</label>
             <Field id="contact-website" name="website" type="text" tabIndex={-1} autoComplete="off" />
           </div>
+          {captcha.widget}
           <div className="form-submit">
             <button
               type="submit"
               className={clsx("form-submit-btn", { processing: isSubmitting })}
-              disabled={isSubmitting}
+              disabled={isSubmitting || !captcha.token}
             >
               {isSubmitting ? "Відправка..." : "Надіслати"}
             </button>

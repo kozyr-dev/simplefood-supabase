@@ -22,4 +22,19 @@ const config = {
   },
 };
 
-export default createJestConfig(config);
+/*
+ * sanitize-html's parser (htmlparser2 and its dom* helpers, entities) ships
+ * ES modules only: Jest must transform them. next/jest sets its own
+ * transformIgnorePatterns, so they're replaced after it resolves.
+ */
+const ESM_PACKAGES = ["htmlparser2", "domhandler", "domutils", "dom-serializer", "domelementtype", "entities"];
+
+const jestConfig = async () => {
+  const resolved = await createJestConfig(config)();
+  return {
+    ...resolved,
+    transformIgnorePatterns: [`/node_modules/(?!(${ESM_PACKAGES.join("|")})/)`, "^.+\\.module\\.(css|sass|scss)$"],
+  };
+};
+
+export default jestConfig;

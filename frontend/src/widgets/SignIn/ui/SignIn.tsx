@@ -1,16 +1,17 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { Formik, Form } from "formik";
 import * as Yup from "yup";
 import clsx from "clsx";
 import MicroModal from "micromodal";
 import Image from "next/image";
-import { useSignIn } from "@/features/Auth";
-import { errorMessage } from "@/shared/api";
+import { resendSignup, useSignIn } from "@/features/Auth";
+import { ApiError, errorMessage } from "@/shared/api";
 import { emailField, requiredField } from "@/shared/lib/validation";
 import Portal from "@/shared/ui/Portal/Portal";
 import { MyTextInput } from "@/shared/ui/forms/FormInputs";
+import { useCaptcha } from "@/shared/ui/forms/Captcha/Captcha";
 import ModalResetPassword from "@/shared/ui/modals/ModalResetPassword/ModalResetPassword";
 import useSnackbarHook from "@/shared/hooks/useSnackbarHook";
 import styles from "./SignIn.module.scss";
@@ -18,6 +19,10 @@ import styles from "./SignIn.module.scss";
 export function SignIn(): React.JSX.Element {
   const { openSnackbar } = useSnackbarHook();
   const signIn = useSignIn();
+  const captcha = useCaptcha();
+  // Set when the address isn't confirmed yet: offers the link again.
+  const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
+  const [resending, setResending] = useState(false);
 
   useEffect(() => {
     MicroModal.init({
@@ -33,6 +38,22 @@ export function SignIn(): React.JSX.Element {
     MicroModal.show("forgotPasswordModal");
   };
 
+  const resend = async (e: React.MouseEvent<HTMLAnchorElement>): Promise<void> => {
+    e.preventDefault();
+    if (!unconfirmed || !captcha.token) return;
+    setResending(true);
+    try {
+      await resendSignup(unconfirmed, captcha.token);
+      openSnackbar("success", "Надіслали посилання ще раз. Воно діє одну годину.");
+      setUnconfirmed(null);
+    } catch (error) {
+      openSnackbar("error", errorMessage(error));
+    } finally {
+      captcha.reset();
+      setResending(false);
+    }
+  };
+
   return (
     <div>
       <h4 className={styles["title"]}>УВІЙТИ</h4>
@@ -44,10 +65,16 @@ export function SignIn(): React.JSX.Element {
           password: requiredField(),
         })}
         onSubmit={async (values): Promise<void> => {
+          if (!captcha.token) return;
+          setUnconfirmed(null);
           try {
-            await signIn({ email: values.email.trim(), password: values.password });
+            // The account page follows the session: nothing else to do here.
+            await signIn(values.email.trim(), values.password, captcha.token);
           } catch (error) {
+            if (error instanceof ApiError && error.code === "email_not_confirmed") setUnconfirmed(values.email.trim());
             openSnackbar("error", errorMessage(error, "Не вдалося увійти."));
+          } finally {
+            captcha.reset();
           }
         }}
       >
@@ -72,6 +99,19 @@ export function SignIn(): React.JSX.Element {
               />
             </div>
             <p className="gray">Вхід за адресою пошти (ім’я користувача більше не підходить).</p>
+            {captcha.widget}
+            {unconfirmed && (
+              <p className="gray">
+                Не отримали листа?{" "}
+                {resending ? (
+                  "надсилаємо…"
+                ) : (
+                  <a href="#" onClick={resend}>
+                    Надіслати посилання ще раз
+                  </a>
+                )}
+              </p>
+            )}
             <p className="lost-password">
               <a href="#" onClick={openLostPasswordPopup}>
                 Забули ваш пароль?
@@ -81,7 +121,7 @@ export function SignIn(): React.JSX.Element {
               <button
                 type="submit"
                 className={clsx("form-submit-btn", { processing: isSubmitting })}
-                disabled={isSubmitting}
+                disabled={isSubmitting || !captcha.token}
               >
                 {isSubmitting ? "Обробка..." : "Увійти"}
               </button>

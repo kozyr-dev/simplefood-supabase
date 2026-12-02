@@ -1,55 +1,87 @@
-import { apiFetch, errorFromResponse, type User } from "@/shared/api";
-import { authFetch, type SessionResponse } from "@/shared/session";
+import { throwIfError } from "@/shared/api";
+import { supabase } from "@/shared/supabase/client";
 
-/**
- * The site's own /api/auth routes (app/api/auth): they keep the refresh
- * token in an HttpOnly cookie and return the rest. Throws ApiError.
+/*
+ * Supabase Auth from the browser. The session lives in cookies (supabase-js
+ * refreshes it; proxy.ts does for the server). Every call throws ApiError
+ * with Supabase's code (`invalid_credentials`, `same_password`...); see
+ * shared/api/errors.ts. Email links lead to /auth/confirm (phase 2's
+ * templates), so no call passes a redirect URL.
  */
-async function sessionCall(path: string, body?: unknown, token?: string | null): Promise<SessionResponse<User>> {
-  const response = await fetch(`/api/auth/${path}`, {
-    method: "POST",
-    headers: {
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (!response.ok) throw await errorFromResponse(response);
-  return (await response.json()) as SessionResponse<User>;
-}
+
+const auth = () => supabase().auth;
 
 export interface SignUpData {
   name: string;
   email: string;
   phone: string;
   password: string;
+  captchaToken: string;
 }
 
 const authApi = {
-  signIn: (email: string, password: string) => sessionCall("login", { email, password }),
-
-  signUp: (data: SignUpData) => sessionCall("register", data),
-
-  /** Ends the session on the server too; the cookie is cleared either way. */
-  signOut: async (): Promise<void> => {
-    await fetch("/api/auth/logout", { method: "POST" });
+  signIn: async (email: string, password: string, captchaToken: string): Promise<void> => {
+    const { error } = await auth().signInWithPassword({ email, password, options: { captchaToken } });
+    throwIfError(error);
   },
 
-  /** Ends every other session; this one continues with a new token (the route stores the cookie). */
-  changePassword: (token: string | null, currentPassword: string, newPassword: string) =>
-    sessionCall("change-password", { currentPassword, newPassword }, token),
+  /**
+   * Creates the account; never signs in (confirmations are on). The name and
+   * phone go to the profile through handle_new_user. `existing`: the hosted
+   * service may answer an existing address with a user without identities
+   * instead of an error; the form treats both alike.
+   */
+  signUp: async ({ name, email, phone, password, captchaToken }: SignUpData): Promise<void> => {
+    const { error } = await auth().signUp({ email, password, options: { data: { name, phone }, captchaToken } });
+    throwIfError(error);
+  },
 
-  /** Always succeeds (204) whether or not an account has the email. */
-  forgotPassword: (email: string) =>
-    apiFetch<void>("/auth/forgot-password", { method: "POST", body: { email } }),
+  /** The sign-up confirmation again (the link lasts an hour). */
+  resendSignup: async (email: string, captchaToken: string): Promise<void> => {
+    const { error } = await auth().resend({ type: "signup", email, options: { captchaToken } });
+    throwIfError(error);
+  },
 
-  /** Doesn't sign in: every session ends. */
-  resetPassword: (token: string, newPassword: string) =>
-    apiFetch<void>("/auth/reset-password", { method: "POST", body: { token, newPassword } }),
+  /** This device only, as the Nest site's logout (supabase-js defaults to every device). */
+  signOut: async (): Promise<void> => {
+    const { error } = await auth().signOut({ scope: "local" });
+    throwIfError(error);
+  },
 
-  verifyEmail: (token: string) => apiFetch<void>("/auth/verify-email", { method: "POST", body: { token } }),
+  /** Checks the current password (require_current_password); every other device is signed out. */
+  changePassword: async (currentPassword: string, newPassword: string): Promise<void> => {
+    const { error } = await auth().updateUser({ password: newPassword, current_password: currentPassword });
+    throwIfError(error);
+    await auth().signOut({ scope: "others" });
+  },
 
-  resendVerification: () => authFetch<void>("/auth/resend-verification", { method: "POST" }),
+  /**
+   * After a reset link: the link's session may set a password without the
+   * current one (phase 2). Every other device is signed out, as Nest's reset.
+   */
+  setNewPassword: async (newPassword: string): Promise<void> => {
+    const { error } = await auth().updateUser({ password: newPassword });
+    throwIfError(error);
+    await auth().signOut({ scope: "others" });
+  },
+
+  /** Both addresses get a link and both must confirm (double_confirm_changes). */
+  changeEmail: async (email: string): Promise<void> => {
+    const { error } = await auth().updateUser({ email });
+    throwIfError(error);
+  },
+
+  /** Both links again; Auth wants the captcha here too (checked 2026-12-02). */
+  resendEmailChange: async (email: string, captchaToken: string): Promise<void> => {
+    const { error } = await auth().resend({ type: "email_change", email, options: { captchaToken } });
+    throwIfError(error);
+  },
+
+  /** The answer is the same whether or not an account has the address. */
+  forgotPassword: async (email: string, captchaToken: string): Promise<void> => {
+    const { error } = await auth().resetPasswordForEmail(email, { captchaToken });
+    throwIfError(error);
+  },
 };
 
 export default authApi;

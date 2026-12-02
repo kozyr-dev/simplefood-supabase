@@ -1,66 +1,75 @@
 # SimpleFood: the website
 
-The shop's website: Next.js 16 (App Router), React 19, react-query 5, zustand 5, Formik and yup, Sass and Tailwind 4. Its data comes from the NestJS API in `../api`. The shop's staff edit it in the API's admin app.
+The shop's website: Next.js 16 (App Router), React 19, react-query 5, zustand 5, Formik and yup, Sass and Tailwind 4. Its data, accounts and images live in Supabase (`../supabase`); the shop's staff edit them in the admin app (`../admin`).
 
 ## Getting started
 
 ```bash
-nvm use                 # Node 24 (.nvmrc)
-cp .env.example .env    # the API's address: http://localhost:1339 locally
+nvm use                       # Node 24 (.nvmrc)
+(cd .. && npm ci && npm run db:start)   # the local Supabase stack (Docker)
+cp .env.example .env.local    # then fill in the keys from `npx supabase status`
 npm ci
-npm run dev             # http://localhost:3000
+npm run dev                   # http://localhost:3000
 ```
 
-The API must be running (`cd ../api && npm run start:dev`), with `CORS_ORIGINS` and `FRONTEND_URL` set to `http://localhost:3000` (its `.env.example` defaults).
+Emails (sign-up, reset, orders, contact) land in the local stack's Mailpit: http://127.0.0.1:54324.
 
 ## Scripts
 
-| Script              | What it does                                                               |
-| ------------------- | -------------------------------------------------------------------------- |
-| `npm run dev`       | Development server                                                         |
-| `npm run build`     | Production build (`output: standalone`)                                    |
-| `npm run lint`      | ESLint (Next's rules)                                                      |
-| `npm run typecheck` | TypeScript                                                                 |
-| `npm test`          | Jest                                                                       |
-| `npm run api:types` | Regenerates `src/shared/api/schema.ts` from the running API's OpenAPI spec |
+| Script              | What it does                            |
+| ------------------- | --------------------------------------- |
+| `npm run dev`       | Development server                      |
+| `npm run build`     | Production build (`output: standalone`) |
+| `npm run lint`      | ESLint (Next's rules)                   |
+| `npm run typecheck` | TypeScript                              |
+| `npm test`          | Jest                                    |
+
+The database types (`src/shared/api/database.types.ts`) are generated from the migrations: `npm run db:types` at the repo root.
 
 ## Configuration
 
-| Variable              | Used for                                                                                     |
-| --------------------- | -------------------------------------------------------------------------------------------- |
-| `DEV_API_URL`         | `next dev`: server-side calls, and the browser unless `NEXT_PUBLIC_API_URL` is set           |
-| `PROD_API_URL`        | `next build`: server-side calls (may be an internal address); `STAGING=1` uses `DEV_API_URL` |
-| `NEXT_PUBLIC_API_URL` | The browser's calls and image URLs: always the public address                                |
+See `.env.example` for each variable.
 
-They're inlined at build time (`next.config.ts`).
+| Variable                                                           | Used for                                                              |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Every Supabase call; public (inlined into the browser bundle)         |
+| `SUPABASE_SECRET_KEY`                                              | Server only: the order and contact route handlers' RPCs               |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET`               | The "I'm not a robot" check (Cloudflare Turnstile); test keys locally |
+| `CRON_SECRET`                                                      | `/api/keep-alive`, called daily by Vercel Cron                        |
+| `MAIL_*`, `SMTP_*`                                                 | Order and contact emails (`src/shared/lib/mail`)                      |
 
-## How it talks to the API
+## How it talks to Supabase
 
-- **Types** come from the API's OpenAPI spec: `src/shared/api/schema.ts` is generated (`npm run api:types`), and `src/shared/api/types.ts` names the shapes. After an API change, regenerate and let `tsc` show what broke.
-- **Calls:** `apiFetch()` (`src/shared/api/client.ts`) for public ones; it throws `ApiError` (`status`, `code`, `details`, `retryAfter`). `errorMessage()` / `fieldErrors()` (`errors.ts`) turn it into Ukrainian text or Formik field errors.
-- **Signed-in calls:** `authFetch()` (`src/shared/session/`) sends the access token, refreshes it once on a 401 and retries. Concurrent calls share one refresh; tabs take turns through the browser's Web Locks, because a refresh token works once.
-- **Sessions:** the access token and the profile live in memory only. The refresh token is an HttpOnly cookie (`sf_refresh`, `SameSite=Strict`, path `/api/auth`) that only the site's own routes in `app/api/auth/` read: login, register, refresh, logout, change-password. Everything else goes from the browser to the API directly. After a page load, `SessionBootstrap` asks `/api/auth/refresh` for a new access token.
-- **Pages** are loaded on the server first, so unknown or unpublished pages and posts get a real 404 (`notFoundOn404`); sections arrive resolved (products, images, categories embedded).
+- **Three clients** (`src/shared/supabase/`):
+  - `publicClient()`: no session, for public content (settings, menus, pages, the blog). Everyone, staff included, sees what an anonymous visitor sees.
+  - `supabase()` (browser) and `createClient()` (server, `server.ts`): the signed-in user's session, kept in cookies. For auth and the user's own profile and orders.
+  - `adminClient()` (server only, the secret key): only the route handlers' RPCs.
+- **Sessions:** supabase-js keeps the session in cookies and refreshes it; `proxy.ts` refreshes it for server code. `SessionBootstrap` follows `onAuthStateChange` and loads the profile into the user store.
+- **Email links** (confirmation, reset, email change) lead to `/auth/confirm`, which verifies the link and redirects (to a path on this site only).
+- **Trusted writes:** orders and contact messages go to the site's own route handlers (`app/api/orders`, `app/api/contact`): captcha, rate limit, validation, then the database function, then the emails (`after()`).
+- **Errors:** everything throws `ApiError` (`status`, `code`, `details`); Supabase's errors are converted (`toApiError`). `errorMessage()` / `fieldErrors()` (`src/shared/api/errors.ts`) turn them into Ukrainian text or Formik field errors.
+- **Pages** are loaded on the server first (`get_page`, sections resolved), so unknown or unpublished pages and posts get a real 404 (`notFoundOn404`).
+- **HTML** written by staff is sanitized in the entity mappers (`src/shared/lib/sanitize.ts`) before any widget renders it.
 - **Prices** are integer kopiykas everywhere; `formatPrice()` divides for display.
-- **Images:** `MediaImage` (`src/shared/ui/base/MediaImage`) renders an uploaded image with its size and alt text; `prefixContentImages()` points `/uploads/…` images in editor HTML at the API.
+- **Images** live in the Storage bucket `media`; `MediaImage` renders one with its size and alt text, and `next/image` makes the sizes (pass `sizes`).
 
 ## Structure
 
 Feature-Sliced Design under `src/` (the Next `app/` folder sits at the root and only routes):
 
 ```text
-app/        routes; app/api/auth/* are the session routes
+app/        routes; app/api/* are the route handlers, app/auth/confirm the email links
 src/
   app/      providers, layouts, the session bootstrap
   pages/    page components
   widgets/  page blocks (header, sections, checkout form, account parts)
   features/ user actions: auth, placing an order, the contact form
   entities/ settings, menus, pages, blog, products, cart, orders, user
-  shared/   api client and types, session, helpers, UI kit, styles
+  shared/   types and errors, Supabase clients, session status, helpers, UI kit, styles
 ```
+
+A slice's server-only code is exported from its `index.server.ts`, never from `index.ts` (which Client Components import).
 
 ## Deploy
 
-`.github/workflows/deploy.yml`: lint, typecheck and tests on every push and PR. **A push to `main` deploys to production:** the VPS pulls, builds with the Node version in `.nvmrc` and restarts the standalone server with pm2 on `127.0.0.1:3000`, behind nginx (its proxy template is in `../api/deploy/nginx/`).
-
-The production `.env` lives on the VPS only. There `PROD_API_URL` is the API's local address (`http://127.0.0.1:1339`) and `NEXT_PUBLIC_API_URL` its public one (`https://api-simplefood.kozyr.info`).
+Vercel (phase 9 of `../docs/supabase-migration-plan.md`). CI (`../.github/workflows/ci.yml`) runs lint, typecheck and Jest on every push and PR.

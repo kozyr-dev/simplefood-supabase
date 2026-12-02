@@ -22,7 +22,7 @@ export default function ShopCartItem(props: ShopCartItemProps): JSX.Element {
   return (
     <tr className={clsx(styles["cart-product-info"], styles[props.className || ""])} data-product-id={props.id}>
       <td className={clsx("text-left", styles["mini_cart_img"])}>
-        {props.image && <MediaImage className="img-responsive" media={props.image} format="thumbnail" />}
+        {props.image && <MediaImage className="img-responsive" media={props.image} sizes="60px" />}
       </td>
       <td className={clsx(styles["mini-cart-prod"], "text-left", "blk_cart")}>
         <p className={clsx(styles["mini_name_prod"])}>{props.title}</p>

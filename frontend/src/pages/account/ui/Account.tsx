@@ -12,7 +12,8 @@ import { useSessionStatus } from "@/shared/session";
 import useSnackbarHook from "@/shared/hooks/useSnackbarHook";
 import styles from "./Account.module.scss";
 
-export function Account(): JSX.Element {
+/** `linkInvalid`: an emailed link (confirmation, email change) couldn't be verified. */
+export function Account({ linkInvalid = false }: { linkInvalid?: boolean }): JSX.Element {
   const user = useUser();
   const status = useSessionStatus();
   const { openSnackbar } = useSnackbarHook();
@@ -35,6 +36,12 @@ export function Account(): JSX.Element {
             <span>ОСОБИСТИЙ</span> КАБIНЕТ
           </h2>
         </div>
+        {linkInvalid && (
+          <p className="error-message">
+            Посилання з листа недійсне, застаріле або вже використане. Увійдіть, щоб надіслати нове (для нової
+            реєстрації: «Надіслати посилання ще раз» після спроби входу).
+          </p>
+        )}
         {status === "unknown" || (status === "authenticated" && !user) ? (
           // The session is restored after the page loads.
           <p>Завантаження…</p>

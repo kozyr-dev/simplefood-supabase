@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { JSX, useState } from "react";
 import { useCart } from "@/entities/Cart";
-import type { Order } from "@/entities/Order";
+import type { PlacedOrder } from "@/entities/Order";
 import { useSettingsQuery } from "@/entities/Settings";
 import ShopCart from "@/widgets/ShopCart/ShopCart";
 import { CheckoutForm } from "@/widgets/CheckoutForm/ui/CheckoutForm";
@@ -15,7 +15,7 @@ export function Checkout(): JSX.Element {
   const cart = useCart();
   const { data: settings } = useSettingsQuery();
 
-  const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
+  const [placedOrder, setPlacedOrder] = useState<PlacedOrder | null>(null);
   const [isError, setIsError] = useState(false);
 
   return (
@@ -38,8 +38,8 @@ export function Checkout(): JSX.Element {
             <div className={clsx(styles["thank-you-message"], "mt-9 mb-8")}>
               <h1>Дякуємо за ваше замовлення!</h1>
               <h5>
-                Замовлення № {placedOrder.number} на {formatPrice(placedOrder.subtotal)} грн прийнято. Чекайте на
-                наш дзвінок.
+                Замовлення № {placedOrder.number} на {formatPrice(placedOrder.subtotal)} грн прийнято. Чекайте на наш
+                дзвінок.
               </h5>
               <div className="cta">
                 <Button className="button--green" url="/simple-menu">

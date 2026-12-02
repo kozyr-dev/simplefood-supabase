@@ -3,7 +3,6 @@ import ReactMarkdown from "react-markdown";
 import Button from "@/shared/ui/base/Button/Button";
 import styles from "./ContentBlock.module.scss";
 import type { SectionOf } from "@/shared/api";
-import { prefixContentImages } from "@/shared/utils/helpers/media";
 
 /**
  * `image` isn't shown: the Strapi site never showed it either (two pages
@@ -22,9 +21,7 @@ const ContentBlock: React.FC<ContentBlockProps> = (props) => {
                 <ReactMarkdown components={{ p: "h2" }}>{props.title}</ReactMarkdown>
               </div>
             )}
-            {props.content && (
-              <div className="section-content" dangerouslySetInnerHTML={{ __html: prefixContentImages(props.content) }} />
-            )}
+            {props.content && <div className="section-content" dangerouslySetInnerHTML={{ __html: props.content }} />}
             {props.embedCode && (
               <div className={styles.embedCode} dangerouslySetInnerHTML={{ __html: props.embedCode }} />
             )}

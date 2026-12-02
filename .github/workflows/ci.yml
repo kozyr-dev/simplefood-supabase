@@ -8,6 +8,10 @@ permissions:
 jobs:
   db:
     runs-on: ubuntu-latest
+    env:
+      # config.toml's [auth.captcha] secret: Cloudflare's public test secret
+      # (phase 7), the same as supabase/.env.example.
+      SUPABASE_AUTH_CAPTCHA_SECRET: 1x0000000000000000000000000000000AA
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

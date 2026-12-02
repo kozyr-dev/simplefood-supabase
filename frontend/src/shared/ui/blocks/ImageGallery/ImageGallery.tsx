@@ -32,7 +32,7 @@ const ImageGallery: React.FC<ImageGalleryProps> = (props) => {
           >
             {props.images.map((image) => (
               <SplideSlide key={image.id} className={styles["gallery-slider__slide"]}>
-                <MediaImage media={image} format="medium" priority={true} />
+                <MediaImage media={image} sizes="(max-width: 768px) 100vw, 34vw" priority={true} />
               </SplideSlide>
             ))}
           </Splide>

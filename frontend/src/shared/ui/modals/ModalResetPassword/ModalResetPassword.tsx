@@ -4,18 +4,22 @@ import React, { JSX, useState } from "react";
 import { Formik, Form } from "formik";
 import * as Yup from "yup";
 import clsx from "clsx";
-import { apiFetch, errorMessage } from "@/shared/api";
+import { errorMessage, throwIfError } from "@/shared/api";
+import { supabase } from "@/shared/supabase/client";
 import { emailField } from "@/shared/lib/validation";
 import { MyTextInput } from "@/shared/ui/forms/FormInputs";
+import { useCaptcha } from "@/shared/ui/forms/Captcha/Captcha";
 
 /**
- * "Forgot your password?": asks the API to email a reset link. The answer
- * is the same whether or not an account has the address, so it can't be
- * used to find out who has one.
+ * "Forgot your password?": Supabase Auth emails a reset link (it leads to
+ * /auth/confirm, then /reset-password). The answer is the same whether or
+ * not an account has the address, so it can't be used to find out who has
+ * one.
  */
 export default function ModalResetPassword(): JSX.Element {
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const captcha = useCaptcha();
 
   return (
     <div className="modal modal--small micromodal-slide form-modal" id="forgotPasswordModal" aria-hidden="true">
@@ -31,20 +35,26 @@ export default function ModalResetPassword(): JSX.Element {
             <div className="modal__content">
               {sent ? (
                 <p>
-                  Якщо обліковий запис з цією поштою існує, ми надіслали на неї посилання для нового пароля. Воно
-                  діє одну годину.
+                  Якщо обліковий запис з цією поштою існує, ми надіслали на неї посилання для нового пароля. Воно діє
+                  одну годину.
                 </p>
               ) : (
                 <Formik
                   initialValues={{ email: "" }}
                   validationSchema={Yup.object({ email: emailField() })}
                   onSubmit={async ({ email }): Promise<void> => {
+                    if (!captcha.token) return;
                     setError(null);
                     try {
-                      await apiFetch<void>("/auth/forgot-password", { method: "POST", body: { email: email.trim() } });
+                      const { error: authError } = await supabase().auth.resetPasswordForEmail(email.trim(), {
+                        captchaToken: captcha.token,
+                      });
+                      throwIfError(authError);
                       setSent(true);
                     } catch (e) {
                       setError(errorMessage(e));
+                    } finally {
+                      captcha.reset();
                     }
                   }}
                 >
@@ -60,12 +70,13 @@ export default function ModalResetPassword(): JSX.Element {
                           autoComplete="email"
                         />
                       </div>
+                      {captcha.widget}
                       {error && <p className="error-message">{error}</p>}
                       <div className="form-submit">
                         <button
                           type="submit"
                           className={clsx("form-submit-btn", { processing: isSubmitting })}
-                          disabled={isSubmitting}
+                          disabled={isSubmitting || !captcha.token}
                         >
                           {isSubmitting ? "Відправка..." : "Надіслати посилання"}
                         </button>

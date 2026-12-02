@@ -4,16 +4,23 @@ import { JSX, useState } from "react";
 import { Formik, Form } from "formik";
 import * as Yup from "yup";
 import clsx from "clsx";
-import { resetPassword } from "@/features/Auth";
+import { setNewPassword } from "@/features/Auth";
 import { ApiError, errorMessage } from "@/shared/api";
-import { useHashToken } from "@/shared/lib/useHashToken";
 import { newPasswordField } from "@/shared/lib/validation";
+import { useSessionStatus } from "@/shared/session";
 import Button from "@/shared/ui/base/Button/Button";
 import { MyTextInput } from "@/shared/ui/forms/FormInputs";
 
-/** The page a password-reset email links to: `/reset-password#token=…` (1 hour, single use). */
-export function ResetPassword(): JSX.Element {
-  const token = useHashToken();
+const INVALID_LINK =
+  "Посилання недійсне, застаріле або вже використане. Попросіть нове на сторінці входу («Забули ваш пароль?»).";
+
+/**
+ * Where a password-reset email leads, through /auth/confirm: the link (1
+ * hour, single use) has signed the user in, and this page sets the new
+ * password. `linkInvalid`: /auth/confirm couldn't verify the link.
+ */
+export function ResetPassword({ linkInvalid }: { linkInvalid: boolean }): JSX.Element {
+  const status = useSessionStatus();
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,15 +30,15 @@ export function ResetPassword(): JSX.Element {
         <div className="section-title">
           <h2>Новий пароль</h2>
         </div>
-        {token === undefined ? null : done ? (
+        {status === "unknown" ? null : done ? (
           <>
-            <p>Пароль змінено. Увійдіть з новим паролем; на всіх пристроях потрібно увійти знову.</p>
+            <p>Пароль змінено. На інших пристроях потрібно увійти знову.</p>
             <Button className="button--green" url="/account">
-              Увійти
+              Особистий кабінет
             </Button>
           </>
-        ) : !token ? (
-          <p>Посилання неповне. Відкрийте його з листа ще раз або попросіть нове на сторінці входу.</p>
+        ) : linkInvalid || status !== "authenticated" ? (
+          <p>{INVALID_LINK}</p>
         ) : (
           <Formik
             initialValues={{ newPassword: "", confirmation: "" }}
@@ -44,13 +51,13 @@ export function ResetPassword(): JSX.Element {
             onSubmit={async ({ newPassword }): Promise<void> => {
               setError(null);
               try {
-                await resetPassword(token, newPassword);
+                await setNewPassword(newPassword);
                 setDone(true);
               } catch (e) {
+                // current_password_required: a normal session, not one from a
+                // reset link (only those may skip the current password).
                 setError(
-                  e instanceof ApiError && e.code === "INVALID_TOKEN"
-                    ? "Посилання недійсне, застаріле або вже використане. Попросіть нове на сторінці входу («Забули ваш пароль?»)."
-                    : errorMessage(e),
+                  e instanceof ApiError && e.code === "current_password_required" ? INVALID_LINK : errorMessage(e),
                 );
               }
             }}

@@ -1,18 +1,17 @@
-/**
- * The API base URL. On the server API_URL (it may be an internal address),
- * in the browser NEXT_PUBLIC_API_URL; both are set in next.config.ts.
+/*
+ * Errors in one shape for the whole site. The site's own route handlers
+ * (/api/orders, /api/contact) answer `{error: {status, code, message,
+ * details?}}`, as the Nest API did (S7); Supabase's errors are converted to
+ * the same ApiError (supabaseErrors.ts), so forms handle both alike.
  */
-export function apiBaseUrl(): string {
-  return (typeof window === "undefined" ? process.env.API_URL : process.env.NEXT_PUBLIC_API_URL) ?? "";
-}
 
-/** A field the API refused, as `details` lists it (`items.2.productId`). */
+/** A field a request was refused for, as `details` lists it (`items.2.productId`). */
 export interface FieldError {
   field: string;
   messages: string[];
 }
 
-/** The API's error envelope: `{error: {status, code, message, requestId, details?}}`. */
+/** The error envelope: `{error: {status, code, message, details?}}`. */
 interface ErrorBody {
   error?: {
     status?: number;
@@ -23,9 +22,9 @@ interface ErrorBody {
 }
 
 /**
- * A failed call. `status` 0: the API couldn't be reached. `code` is the
- * API's (`EMAIL_TAKEN`, `TOO_MANY_REQUESTS`, `NOT_FOUND`...); see errors.ts
- * for what to show.
+ * A failed call. `status` 0: the server couldn't be reached. `code` is
+ * the route's (`PRODUCTS_UNAVAILABLE`, `TOO_MANY_REQUESTS`...) or Supabase's
+ * (`invalid_credentials`, `user_banned`...); see errors.ts for what to show.
  */
 export class ApiError extends Error {
   override name = "ApiError";
@@ -60,51 +59,21 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
   );
 }
 
-export type Query = Record<string, string | number | boolean | null | undefined>;
-
-export interface ApiRequestOptions extends Omit<RequestInit, "body"> {
-  /** Query parameters; `null` and `undefined` ones are left out. */
-  query?: Query;
-  /** Sent as JSON. */
-  body?: unknown;
-  /** Sent as `Authorization: Bearer …`. */
-  token?: string | null;
-}
-
-/** `/api` + path + query, on the API's host. */
-export function apiUrl(path: string, query: Query = {}): string {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    if (value !== undefined && value !== null) params.append(key, String(value));
-  }
-  const search = params.toString();
-  return `${apiBaseUrl()}/api${path}${search ? `?${search}` : ""}`;
-}
-
-/** The raw response; throws ApiError(0) when the API can't be reached. */
-export async function apiRequest(
-  path: string,
-  { query, body, token, headers, ...init }: ApiRequestOptions = {},
-): Promise<Response> {
+/**
+ * POSTs JSON to one of the site's own route handlers. The parsed body (or
+ * undefined for a 204); ApiError otherwise, status 0 when offline.
+ */
+export async function postJson<T>(path: string, body: unknown): Promise<T> {
+  let response: Response;
   try {
-    return await fetch(apiUrl(path, query), {
-      ...init,
-      headers: {
-        Accept: "application/json",
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(headers as Record<string, string> | undefined),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
+    response = await fetch(path, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify(body),
     });
   } catch (error) {
     throw new ApiError(0, "NETWORK_ERROR", (error as Error).message);
   }
-}
-
-/** The parsed JSON body (`{data, meta?}`), or undefined for a 204; ApiError otherwise. */
-export async function apiFetch<T>(path: string, options?: ApiRequestOptions): Promise<T> {
-  const response = await apiRequest(path, options);
   if (!response.ok) throw await errorFromResponse(response);
   return (response.status === 204 ? undefined : await response.json()) as T;
 }

@@ -9,31 +9,30 @@ const message = { name: "Олена", email: "o@example.com", message: "Чи д�
 describe("contactFormApi.send", () => {
   beforeEach(() => {
     mockFetch.mockReset();
-    process.env.NEXT_PUBLIC_API_URL = "http://api.test";
   });
 
-  it("posts to the API directly, with the empty honeypot field", async () => {
+  it("posts to the site's own route, with the captcha token and the empty honeypot field", async () => {
     mockFetch.mockResolvedValue(fakeResponse(204));
 
-    await expect(contactFormApi.send(message)).resolves.toBeUndefined();
+    await expect(contactFormApi.send(message, "token")).resolves.toBeUndefined();
 
     const [url, init] = mockFetch.mock.calls[0];
-    expect(url).toBe("http://api.test/api/contact");
+    expect(url).toBe("/api/contact");
     expect(init.method).toBe("POST");
-    expect(JSON.parse(init.body)).toEqual({ ...message, website: "" });
+    expect(JSON.parse(init.body)).toEqual({ ...message, website: "", captchaToken: "token" });
   });
 
-  it("passes on what a bot typed into the honeypot (the API drops the message)", async () => {
+  it("passes on what a bot typed into the honeypot (the route drops the message)", async () => {
     mockFetch.mockResolvedValue(fakeResponse(204));
 
-    await contactFormApi.send(message, "http://spam.example");
+    await contactFormApi.send(message, "token", "http://spam.example");
 
     expect(JSON.parse(mockFetch.mock.calls[0][1].body).website).toBe("http://spam.example");
   });
 
-  it("throws the API's error, e.g. a 429 with its wait", async () => {
+  it("throws the route's error, e.g. a 429", async () => {
     mockFetch.mockResolvedValue(fakeResponse(429, apiError(429, "TOO_MANY_REQUESTS"), { "Retry-After": "600" }));
 
-    await expect(contactFormApi.send(message)).rejects.toMatchObject({ status: 429, retryAfter: 600 });
+    await expect(contactFormApi.send(message, "token")).rejects.toMatchObject({ status: 429, retryAfter: 600 });
   });
 });

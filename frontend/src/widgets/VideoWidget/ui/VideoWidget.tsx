@@ -2,7 +2,6 @@ import { VideoWidgetProps } from "../model/types";
 import styles from "./VideoWidget.module.scss";
 import Fancybox from "@/shared/ui/base/Fancybox/Fancybox";
 import MediaImage from "@/shared/ui/base/MediaImage/MediaImage";
-import { prefixContentImages } from "@/shared/utils/helpers/media";
 
 export function VideoWidget(props: VideoWidgetProps) {
   return (
@@ -23,10 +22,7 @@ export function VideoWidget(props: VideoWidgetProps) {
                 )}
               </div>
               {props.description && (
-                <div
-                  className={styles["play_text"]}
-                  dangerouslySetInnerHTML={{ __html: prefixContentImages(props.description) }}
-                />
+                <div className={styles["play_text"]} dangerouslySetInnerHTML={{ __html: props.description }} />
               )}
             </div>
           </div>

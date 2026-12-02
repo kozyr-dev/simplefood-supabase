@@ -1,4 +1,5 @@
-export { ApiError, apiBaseUrl, apiFetch, apiRequest, apiUrl, errorFromResponse } from "./client";
-export type { ApiRequestOptions, FieldError, Query } from "./client";
+export { ApiError, errorFromResponse, postJson } from "./client";
+export type { FieldError } from "./client";
 export { errorMessage, fieldErrors } from "./errors";
+export { throwIfError, toApiError } from "./supabaseErrors";
 export type * from "./types";

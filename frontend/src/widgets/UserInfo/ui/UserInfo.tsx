@@ -1,46 +1,70 @@
 "use client";
 
 import { JSX, useState } from "react";
-import { useResendVerification } from "@/features/Auth";
+import { resendEmailChange } from "@/features/Auth";
 import { User } from "@/entities/User";
 import { errorMessage } from "@/shared/api";
 import Button from "@/shared/ui/base/Button/Button";
 import useSnackbarHook from "@/shared/hooks/useSnackbarHook";
+import { useCaptcha } from "@/shared/ui/forms/Captcha/Captcha";
 import { UserInfoForm } from "@/widgets/UserInfo/ui/UserInfoForm";
 import styles from "./UserInfo.module.scss";
 
-/** "Confirmed", or a button that sends the verification link again (3 an hour). */
-function EmailStatus({ verified }: { verified: boolean }): JSX.Element {
-  const resend = useResendVerification();
+/**
+ * An email change waiting for confirmation: both the old and the new
+ * address got a link, and both must be opened. Offers the links again.
+ */
+function PendingEmail({ email }: { email: string }): JSX.Element {
   const { openSnackbar } = useSnackbarHook();
   const [sending, setSending] = useState(false);
+  // Shown only when asked for: the page needs no captcha otherwise.
+  const [asking, setAsking] = useState(false);
+  const captcha = useCaptcha();
 
-  if (verified) return <span className="gray">підтверджено</span>;
-
-  const onResend = async (e: React.MouseEvent<HTMLAnchorElement>): Promise<void> => {
+  const onResend = async (e: React.MouseEvent<HTMLButtonElement>): Promise<void> => {
     e.preventDefault();
+    if (!captcha.token) return;
     setSending(true);
     try {
-      await resend();
-      openSnackbar("success", "Посилання для підтвердження надіслано на вашу пошту.");
+      await resendEmailChange(email, captcha.token);
+      openSnackbar("success", "Надіслали посилання ще раз.");
+      setAsking(false);
     } catch (error) {
       openSnackbar("error", errorMessage(error));
     } finally {
+      captcha.reset();
       setSending(false);
     }
   };
 
   return (
-    <span className="gray">
-      не підтверджено ·{" "}
-      {sending ? (
-        "надсилаємо…"
+    // A div, not inside the <p>: the captcha widget is a block.
+    <div className="gray">
+      нова адреса {email} чекає на підтвердження: відкрийте посилання в обох листах ·{" "}
+      {asking ? (
+        <>
+          {captcha.widget}
+          <button
+            type="button"
+            className="button--small button--plain"
+            disabled={sending || !captcha.token}
+            onClick={onResend}
+          >
+            {sending ? "надсилаємо…" : "надіслати ще раз"}
+          </button>
+        </>
       ) : (
-        <a href="#" onClick={onResend}>
-          надіслати посилання ще раз
+        <a
+          href="#"
+          onClick={(e) => {
+            e.preventDefault();
+            setAsking(true);
+          }}
+        >
+          надіслати ще раз
         </a>
       )}
-    </span>
+    </div>
   );
 }
 
@@ -83,9 +107,8 @@ export function UserInfo(user: User): JSX.Element {
                   <p className="bold">Email</p>
                 </td>
                 <td>
-                  <p className="email">
-                    {user.email} <EmailStatus verified={user.emailVerified} />
-                  </p>
+                  <p className="email">{user.email}</p>
+                  {user.pendingEmail && <PendingEmail email={user.pendingEmail} />}
                 </td>
               </tr>
               <tr>

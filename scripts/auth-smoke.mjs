@@ -12,6 +12,10 @@ import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { createClient } from '@supabase/supabase-js';
 
+// Turnstile's test token (phase 7): config.toml's [auth.captcha] uses
+// Cloudflare's always-passing test secret locally.
+const CAPTCHA = { captchaToken: 'XXXX.DUMMY.TOKEN.XXXX' };
+
 const status = JSON.parse(
   execFileSync('supabase', ['status', '-o', 'json'], {
     encoding: 'utf8',
@@ -102,7 +106,7 @@ try {
     const { data, error } = await client().auth.signUp({
       email: user.email,
       password: user.password,
-      options: { data: { name: 'Смоук Тест' } },
+      options: { data: { name: 'Смоук Тест' }, ...CAPTCHA },
     });
     assert.ifError(error);
     assert.equal(data.session, null);
@@ -113,6 +117,7 @@ try {
     const { error } = await client().auth.signUp({
       email: `short-${stamp}@example.com`,
       password: 'short7!',
+      options: CAPTCHA,
     });
     assert.equal(error?.code, 'weak_password');
   });
@@ -121,6 +126,7 @@ try {
     const { error } = await client().auth.signInWithPassword({
       email: user.email,
       password: user.password,
+      options: CAPTCHA,
     });
     assert.equal(error?.code, 'email_not_confirmed');
   });
@@ -190,6 +196,7 @@ try {
     const { data, error } = await signedIn.auth.signInWithPassword({
       email: user.email,
       password: user.linkPassword,
+      options: CAPTCHA,
     });
     assert.ifError(error);
     assert.ok(claims(data.session).amr.some((m) => m.method === 'password'));
@@ -209,7 +216,7 @@ try {
   });
 
   await step('password reset: recovery link, new password without the old one', async () => {
-    assert.ifError((await client().auth.resetPasswordForEmail(user.email)).error);
+    assert.ifError((await client().auth.resetPasswordForEmail(user.email, CAPTCHA)).error);
     const link = confirmLink(
       await email(user.email, 'Відновлення пароля'),
       'recovery',
@@ -226,12 +233,14 @@ try {
       const { error } = await client().auth.signInWithPassword({
         email: user.email,
         password: old,
+        options: CAPTCHA,
       });
       assert.equal(error?.code, 'invalid_credentials');
     }
     const { data, error } = await client().auth.signInWithPassword({
       email: user.email,
       password: user.finalPassword,
+      options: CAPTCHA,
     });
     assert.ifError(error);
     session = data.session;
@@ -264,6 +273,7 @@ try {
       const { data, error } = await client().auth.signInWithPassword({
         email: `${name}@example.com`,
         password: 'password123',
+        options: CAPTCHA,
       });
       assert.ifError(error);
       assert.equal(claims(data.session).user_role, SEEDED_ROLES[name]);

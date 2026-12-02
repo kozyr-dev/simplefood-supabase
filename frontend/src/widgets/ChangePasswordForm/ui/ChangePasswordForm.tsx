@@ -29,11 +29,11 @@ export function ChangePasswordForm(): JSX.Element {
         })}
         onSubmit={async (values, { resetForm, setErrors }): Promise<void> => {
           try {
-            await changePassword({ currentPassword: values.currentPassword, newPassword: values.newPassword });
+            await changePassword(values.currentPassword, values.newPassword);
             resetForm();
             openSnackbar("success", "Пароль змінено. На інших пристроях потрібно увійти знову.");
           } catch (error) {
-            const errors = fieldErrors(error);
+            const errors = fieldErrors(error, { password: "newPassword" });
             if (Object.keys(errors).length) setErrors(errors);
             else openSnackbar("error", errorMessage(error, "Не вдалося змінити пароль."));
           }

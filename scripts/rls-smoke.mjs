@@ -11,6 +11,10 @@ import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { createClient } from '@supabase/supabase-js';
 
+// Turnstile's test token (phase 7): config.toml's [auth.captcha] uses
+// Cloudflare's always-passing test secret locally.
+const CAPTCHA = { captchaToken: 'XXXX.DUMMY.TOKEN.XXXX' };
+
 const status = JSON.parse(
   execFileSync('supabase', ['status', '-o', 'json'], {
     encoding: 'utf8',
@@ -36,6 +40,7 @@ async function signIn(name) {
   const { error } = await client.auth.signInWithPassword({
     email: `${name}@example.com`,
     password: 'password123',
+    options: CAPTCHA,
   });
   assert.ifError(error);
   return client;

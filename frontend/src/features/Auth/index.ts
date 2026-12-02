@@ -4,10 +4,11 @@ export {
   useSignOut,
   useChangePassword,
   useUpdateProfile,
-  useResendVerification,
+  resendSignup,
+  resendEmailChange,
   forgotPassword,
-  resetPassword,
-  verifyEmail,
+  setNewPassword,
 } from "./model/hooks";
-export { restoreSession, useSessionBootstrap } from "./model/session";
+export type { ProfileUpdate } from "./model/hooks";
+export { useSessionBootstrap } from "./model/session";
 export type { SignUpData } from "./api/api";

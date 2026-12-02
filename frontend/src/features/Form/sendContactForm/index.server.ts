@@ -6,3 +6,5 @@ import "server-only";
  * the server goes there.
  */
 export { contactNotification } from "./server/contactEmail";
+export { handleContact, CONTACT_LIMIT } from "./server/contactRoute";
+export type { ContactDeps } from "./server/contactRoute";

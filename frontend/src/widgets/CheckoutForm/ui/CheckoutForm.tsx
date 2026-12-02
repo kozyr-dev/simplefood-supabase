@@ -6,13 +6,14 @@ import { Formik, Form } from "formik";
 import * as Yup from "yup";
 import Image from "next/image";
 import { useCart, useDeleteItemFromCart, useResetCart } from "@/entities/Cart";
-import type { Order } from "@/entities/Order";
+import type { PlacedOrder } from "@/entities/Order";
 import { useSettingsQuery } from "@/entities/Settings";
 import { useUser } from "@/entities/User";
 import { useSendOrder } from "@/features/Order/placeOrder";
 import { ApiError, errorMessage, fieldErrors } from "@/shared/api";
 import { emailField, nameField, phoneField } from "@/shared/lib/validation";
 import { MyTextArea, MyTextInput } from "@/shared/ui/forms/FormInputs";
+import { useCaptcha } from "@/shared/ui/forms/Captcha/Captcha";
 import useSnackbarHook from "@/shared/hooks/useSnackbarHook";
 import { useSessionStatus } from "@/shared/session";
 import ShippingMethodForm from "./ShippingMethodForm";
@@ -20,7 +21,7 @@ import { ShippingMethod } from "../model/types";
 import styles from "./CheckoutForm.module.scss";
 
 interface Props {
-  onOrderPlaced: (order: Order) => void;
+  onOrderPlaced: (order: PlacedOrder) => void;
   onError: () => void;
 }
 
@@ -33,8 +34,8 @@ function unavailableLines(error: ApiError, productIds: string[]): string[] {
 }
 
 /**
- * Guests and signed-in customers order alike: the API prices the order
- * from its own data and links it to the account when there is a session.
+ * Guests and signed-in customers order alike: /api/orders prices the order
+ * from the database and links it to the account when there is a session.
  */
 export function CheckoutForm(props: Props): React.JSX.Element | null {
   const [shippingMethod, setShippingMethod] = useState<ShippingMethod>("delivery");
@@ -48,6 +49,7 @@ export function CheckoutForm(props: Props): React.JSX.Element | null {
   const resetCart = useResetCart();
   const deleteItem = useDeleteItemFromCart();
   const sendOrder = useSendOrder();
+  const captcha = useCaptcha();
 
   // Wait for the session and the profile (both restored after load), so a
   // customer's details are filled in: Formik reads them only once.
@@ -85,9 +87,12 @@ export function CheckoutForm(props: Props): React.JSX.Element | null {
           comments: Yup.string().max(1000, "Не більше 1000 символів"),
         })}
         onSubmit={async (values, { setErrors }): Promise<void> => {
+          if (!captcha.token) return;
           setUnavailable([]);
           try {
             const order = await sendOrder({
+              captchaToken: captcha.token,
+              asUser: sessionStatus === "authenticated",
               items: cart.items.map((item) => ({ productId: item.id, quantity: item.amount })),
               name: values.name.trim(),
               email: values.email.trim(),
@@ -102,17 +107,28 @@ export function CheckoutForm(props: Props): React.JSX.Element | null {
             props.onOrderPlaced(order);
           } catch (error) {
             if (error instanceof ApiError && error.code === "PRODUCTS_UNAVAILABLE") {
-              setUnavailable(unavailableLines(error, cart.items.map((item) => item.id)));
+              setUnavailable(
+                unavailableLines(
+                  error,
+                  cart.items.map((item) => item.id),
+                ),
+              );
               return;
             }
             const errors = fieldErrors(error);
             if (Object.keys(errors).length) {
               setErrors(errors);
-            } else if (error instanceof ApiError && (error.status === 429 || error.status === 0)) {
+            } else if (
+              error instanceof ApiError &&
+              // Worth another try: rate-limited, offline, signed out meanwhile, the captcha.
+              ([429, 0, 401].includes(error.status) || error.code === "CAPTCHA_FAILED")
+            ) {
               openSnackbar("error", errorMessage(error));
             } else {
               props.onError();
             }
+          } finally {
+            captcha.reset();
           }
         }}
       >
@@ -125,7 +141,13 @@ export function CheckoutForm(props: Props): React.JSX.Element | null {
             </div>
             <div className="form-row mb-4">
               <div className="form-group">
-                <MyTextInput name="email" type="email" placeholder="Email" className="form-control" autoComplete="email" />
+                <MyTextInput
+                  name="email"
+                  type="email"
+                  placeholder="Email"
+                  className="form-control"
+                  autoComplete="email"
+                />
               </div>
             </div>
             <div className="form-row mb-4">
@@ -159,6 +181,7 @@ export function CheckoutForm(props: Props): React.JSX.Element | null {
                 <MyTextArea name="comments" placeholder="Коментарі" className="form-control" />
               </div>
             </div>
+            {captcha.widget}
             {unavailableTitles.length > 0 && (
               <div className="form-row mb-4 error-message">
                 <p>
@@ -175,7 +198,7 @@ export function CheckoutForm(props: Props): React.JSX.Element | null {
                 className={clsx("form-submit-btn form-submit-btn--plain form-submit-btn--large", {
                   processing: isSubmitting,
                 })}
-                disabled={isSubmitting || cart.items.length === 0}
+                disabled={isSubmitting || cart.items.length === 0 || !captcha.token}
               >
                 {isSubmitting ? "Відправка..." : "ОФОРМИТИ ЗАМОВЛЕННЯ"}
               </button>

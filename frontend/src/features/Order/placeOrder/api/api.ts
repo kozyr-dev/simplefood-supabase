@@ -1,13 +1,21 @@
-import type { CreateOrder, Order } from "@/entities/Order";
-import type { DataResponse } from "@/shared/api";
-import { authFetch } from "@/shared/session";
+import type { CreateOrder, PlacedOrder } from "@/entities/Order";
+import { postJson, type DataResponse } from "@/shared/api";
+
+export interface PlaceOrderRequest extends CreateOrder {
+  captchaToken: string;
+  /**
+   * The customer believes they're signed in: if their session has ended,
+   * the server answers 401 instead of placing a guest's order.
+   */
+  asUser: boolean;
+}
 
 export const checkoutFormApi = {
   /**
-   * Places the order; the API prices it from its own data. Signed-in
-   * customers' orders are linked to their account, guests' aren't (no
-   * token). Throws ApiError: 409 PRODUCTS_UNAVAILABLE names the bad lines.
+   * Places the order through the site's /api/orders, which prices it from
+   * the database and links it to the account when there's a session.
+   * Throws ApiError: 409 PRODUCTS_UNAVAILABLE names the bad lines.
    */
-  placeOrder: async (order: CreateOrder): Promise<Order> =>
-    (await authFetch<DataResponse<Order>>("/orders", { method: "POST", body: order, optional: true })).data,
+  placeOrder: async (order: PlaceOrderRequest): Promise<PlacedOrder> =>
+    (await postJson<DataResponse<PlacedOrder>>("/api/orders", order)).data,
 };

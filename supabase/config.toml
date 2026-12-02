@@ -222,10 +222,17 @@ token_verifications = 30
 web3 = 30
 
 # Configure one of the supported captcha providers: `hcaptcha`, `turnstile`.
-# [auth.captcha]
-# enabled = true
-# provider = "hcaptcha"
-# secret = ""
+# Phase 7: Cloudflare Turnstile on every sign-up, password sign-in, reset and
+# resend (the site's forms send `captchaToken`). Locally the secret is
+# Cloudflare's always-passing test secret, from supabase/.env.local (see
+# supabase/.env.example); its test site key produces the token
+# XXXX.DUMMY.TOKEN.XXXX, which the smoke scripts send. Phase 9: the real
+# secret for the remote project; run `supabase config diff` before any
+# `config push`, which pushes env-file values too.
+[auth.captcha]
+enabled = true
+provider = "turnstile"
+secret = "env(SUPABASE_AUTH_CAPTCHA_SECRET)"
 
 [auth.email]
 # Allow/disallow the email provider. When false, users can't sign up or sign in with email.

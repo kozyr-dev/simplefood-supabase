@@ -3,7 +3,6 @@ import { JSX } from "react";
 import ReactMarkdown from "react-markdown";
 import Button from "@/shared/ui/base/Button/Button";
 import MediaImage from "@/shared/ui/base/MediaImage/MediaImage";
-import { prefixContentImages } from "@/shared/utils/helpers/media";
 import styles from "./ImageBanner.module.scss";
 import { ImageBannerProps } from "../model/types";
 
@@ -15,9 +14,7 @@ export function ImageBanner(props: ImageBannerProps): JSX.Element {
       className={clsx(styles["page-section"], styles["section-padding"], styles["image-banner"])}
       style={{ backgroundColor: backgroundColor ?? undefined }}
     >
-      <div className={clsx(styles["image-banner__image"])}>
-        {image && <MediaImage media={image} loading="eager" />}
-      </div>
+      <div className={clsx(styles["image-banner__image"])}>{image && <MediaImage media={image} loading="eager" />}</div>
       <div className={clsx(styles["image-banner__content"])}>
         <div className="container mx-auto max-w-6xl">
           <div className="flex flex-row justify-center">
@@ -27,9 +24,7 @@ export function ImageBanner(props: ImageBannerProps): JSX.Element {
                   <ReactMarkdown>{title}</ReactMarkdown>
                 </h1>
               )}
-              {text && (
-                <div className={clsx(styles["text"])} dangerouslySetInnerHTML={{ __html: prefixContentImages(text) }} />
-              )}
+              {text && <div className={clsx(styles["text"])} dangerouslySetInnerHTML={{ __html: text }} />}
               {button && (
                 <div className="cta">
                   <Button className="button button--white button--large" url={button.url}>

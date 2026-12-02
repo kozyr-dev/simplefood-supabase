@@ -1,7 +1,7 @@
 -- Phase 1: every auth.users row gets a profile, and the copied columns
 -- (email, confirmation, ban) follow auth.users.
 begin;
-select plan(9);
+select plan(12);
 
 insert into auth.users (id, email, raw_user_meta_data)
 values ('30000000-0000-4000-8000-000000000001', 'olena@example.com', '{"name": "  Олена  "}');
@@ -36,6 +36,28 @@ select is(
   (select name from public.profiles where id = '30000000-0000-4000-8000-000000000003'),
   'Користувач',
   'when both are too short, a generic name: sign-up never fails on the name check'
+);
+
+-- Phase 7: the phone from the sign-up form.
+insert into auth.users (id, email, raw_user_meta_data)
+values ('30000000-0000-4000-8000-000000000004', 'ivan@example.com', '{"name": "Іван", "phone": " +380 67 123-45-67 "}');
+select is(
+  (select phone from public.profiles where id = '30000000-0000-4000-8000-000000000004'),
+  '+380 67 123-45-67',
+  'the sign-up phone is stored, trimmed'
+);
+
+insert into auth.users (id, email, raw_user_meta_data)
+values ('30000000-0000-4000-8000-000000000005', 'bad.phone@example.com', '{"name": "Петро", "phone": "call me maybe"}');
+select is(
+  (select phone from public.profiles where id = '30000000-0000-4000-8000-000000000005'),
+  null,
+  'an invalid sign-up phone is dropped: the sign-up itself never fails on it'
+);
+select is(
+  (select phone from public.profiles where id = '30000000-0000-4000-8000-000000000002'),
+  null,
+  'no phone in the metadata: none in the profile'
 );
 
 update auth.users

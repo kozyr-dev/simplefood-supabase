@@ -72,9 +72,10 @@ export const useCartStore = create(
     }),
     {
       name: "cart-storage",
-      // 1: the Nest API's UUIDs and prices in kopiykas. A cart saved by the
-      // Strapi site (numeric ids, hryvnias) means nothing to it: emptied.
-      version: 1,
+      // 2: images as Storage media ({path}, phase 7). A cart saved by the
+      // Nest-era site (images with `url`; same origin locally) or by the
+      // Strapi site (numeric ids, hryvnias) is emptied.
+      version: 2,
       migrate: () => ({ ...initialData }) as Cart,
     },
   ),

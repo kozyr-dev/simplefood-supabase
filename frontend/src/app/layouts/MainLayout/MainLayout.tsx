@@ -2,6 +2,7 @@ import { JSX } from "react";
 import { QueryClient, dehydrate, HydrationBoundary } from "@tanstack/react-query";
 import { menuQuery } from "@/entities/Menu";
 import { settingsQuery } from "@/entities/Settings";
+import { getSettings } from "@/entities/Settings/index.server";
 import FooterWidget from "@/widgets/FooterWidget";
 import HeaderWidget from "@/widgets/HeaderWidget";
 import styles from "./MainLayout.module.scss";
@@ -19,7 +20,7 @@ export default async function MainLayout({ children }: MainLayoutProps): Promise
   const queryClient = new QueryClient();
 
   await Promise.all([
-    queryClient.prefetchQuery(settingsQuery()),
+    queryClient.prefetchQuery({ ...settingsQuery(), queryFn: getSettings }),
     queryClient.prefetchQuery(menuQuery("header")),
     queryClient.prefetchQuery(menuQuery("dropdown")),
     queryClient.prefetchQuery(menuQuery("footer")),

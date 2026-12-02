@@ -922,7 +922,7 @@ These are the editor and admin rights of Nest decision D6, unchanged.
     - **The explicit `available` filter in `get_page` matters only for staff.** For anon, RLS already hides unavailable products; the "editor gets exactly what anon gets" test is the one that guards it.
     - **`products` with source `featured` or `favorite`** show the seeded products too, so tests filter to their own fixtures (`gp-…`).
   - **Carried over:**
-    - **Phase 7:** the route handlers' error mapping and rate-limit keys (step 5 below).
+    - **Phase 7:** the route handlers' error mapping and rate-limit keys (phase 7, step 9).
     - **Phase 8:** the RPCs and views for the resources (step 2 below).
     - **Step 8 (`audit_log`)** moved to phase 8 (user, 2026-12-01).
 
@@ -1267,6 +1267,54 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
 
 ### 7. Site (`frontend/`)
 
+**Goal:** the site stops calling the Nest API. Public pages read Supabase directly, accounts use Supabase Auth, and the two trusted writes (orders, contact messages) go through the site's own route handlers. The UI, the FSD layout and react-query stay; widgets keep their props.
+
+**Scope:** everything runs against the **local** stack, which holds the imported data (phase 6). The remote project and Vercel come in phase 9.
+
+**Checked (2026-12-02):**
+- **Supabase docs (Context7):**
+  - `@supabase/ssr` with Next: `proxy.ts` calls `getClaims()`; `setAll(cookies, headers)` gets the cache headers (`Cache-Control`, `Expires`, `Pragma`) to put on the response (since 0.10)
+  - `onAuthStateChange`: events and `INITIAL_SESSION`; callbacks should stay quick
+  - `signOut()` defaults to scope **`global`** (every device); `local` and `others` exist
+  - CLI v3 env files: `env(…)` in `config.toml` reads `supabase/.env.local`, `supabase/.env`, then the root's; `config push` pushes those values too
+- **Next 16.4.6 installed docs:**
+  - `proxy.ts` sits at the same level as `app/`, so `frontend/proxy.ts`
+  - `after()` works in route handlers, and on Vercel it uses `waitUntil`
+- **The local stack (a throwaway user, deleted afterwards):**
+  - a wrong `current_password` → `400 current_password_invalid`
+  - a missing one → `400 current_password_required`
+  - the same password → `422 same_password`
+  - signing up an existing address → `user_already_exists`, no session
+  - `updateUser({ email })` needs no current password, and sets `new_email`
+- **Installed packages:** `@supabase/auth-js` 2.119.0's `ErrorCode` list
+  - the multiple-client warning is per `storageKey`, so a second client with its own key is quiet
+- **Cloudflare Turnstile docs:**
+  - the test pair `1x00000000000000000000AA` (site key) / `1x0000000000000000000000000000000AA` (secret) always passes, on any host, `localhost` included
+  - the test site key produces the token `XXXX.DUMMY.TOKEN.XXXX`; test secrets accept only that token, real secrets reject it
+- **Vercel docs:**
+  - Hobby cron jobs run at most once a day, within the scheduled hour (±59 min)
+  - with `CRON_SECRET` set, Vercel sends `Authorization: Bearer <CRON_SECRET>`
+  - Vercel overwrites `X-Forwarded-For`, so clients can't spoof it; `x-vercel-forwarded-for` carries the same value
+- **npm (2026-12-02):** `@supabase/ssr` 0.12.7 (peers on `@supabase/supabase-js ^2.114.0`), `sanitize-html` 2.18.2, `@types/sanitize-html` 2.16.2, `@marsidev/react-turnstile` 1.6.3. The newer 1.6.4 and supabase-js 2.120.0 are under two weeks old.
+- **Not verified yet:**
+  - whether Supabase counts a daily REST select as activity against pausing (phase 9: watch the dashboard)
+  - a report that Vercel is renaming Cron Jobs to "Schedules" (phase 9: check `vercel.json` still works)
+
+**Sources:** [Turnstile testing](https://developers.cloudflare.com/turnstile/troubleshooting/testing/), [Vercel cron usage](https://vercel.com/docs/cron-jobs/usage-and-pricing), [Vercel cron security](https://vercel.com/docs/cron-jobs/manage-cron-jobs), [Vercel request headers](https://vercel.com/docs/headers/request-headers).
+
+**Concepts (new to the site):**
+- **Three Supabase clients, one per job:**
+  - **public** (publishable key, no session): the catalog, pages, blog, menus and settings, on the server and in the browser. Everyone, staff included, gets what an anonymous visitor gets.
+  - **user** (`@supabase/ssr`, the session in cookies): the browser client for sign-in and "my" data; the server client for route handlers and `/auth/confirm`.
+  - **admin** (secret key, server only): the two route handlers' RPCs. It bypasses RLS, so it never touches anything a request names except through the RPCs.
+- **Why not one user client for everything:** RLS lets staff read drafts, unavailable products and **every** order. Signed in as an editor, a user-client blog list would show drafts, and an unfiltered "my orders" would list the whole shop's orders.
+- **The session is in cookies now:**
+  - supabase-js refreshes the token in the browser
+  - `proxy.ts` refreshes it for server code
+  - the hand-written refresh, `authFetch` and the `/api/auth/*` routes go
+  - **Trade-off (accepted in the stack proposal):** `@supabase/ssr` cookies are readable by page scripts, refresh token included, where Nest kept it `HttpOnly`. The sanitizing (step 6) is what keeps scripts off the pages.
+- **Errors keep one shape for the widgets:** `ApiError` stays. Supabase errors are converted to it, so `errorMessage()` and `fieldErrors()` keep working, and the call sites barely change.
+
 1. **Upgrade Next** 16.2 → the current 16.x (carried-over audit item).
    - ✅ **Done early (2026-12-01)**, after phase 5, at the user's request: `next` and `eslint-config-next` 16.2.0 → **16.4.6** (npm `latest`, released 2026-11-09), `react` and `react-dom` 19.2.4 → **19.2.9**, all pinned exactly.
      - **Clears** the `next` advisories (critical: denial of service with Server Components; also proxy bypasses, cache poisoning, image optimizer DoS; fixed in 16.4.5+) and those in Next's own `postcss` and `sharp`.
@@ -1274,47 +1322,352 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
      - **New in 16.3+:** `next dev` writes a managed "agent rules" block into `frontend/AGENTS.md` when it detects a coding agent (`agentRules`, on by default). `frontend/.claude/CLAUDE.md` already says the same; commit the file if it appears, or set `agentRules: false`.
      - **Verified:** lint, typecheck, Jest (112), `next build`, and `next start` serving a Storage PNG from the local stack as WebP (a year's cache, `MISS` then `HIT`; another bucket and `q=90` refused with 400).
      - **Still open:** `npm audit` lists 26 transitive advisories (1 critical: `cross-spawn` under ESLint/Jest, Windows only). All are in dev or build tools (ESLint, Jest, `sass`, `postcss`), none in code the site serves, and `npm audit fix` (no `--force`, lockfile only) fixes them all.
-2. **Supabase clients:**
-   - `src/shared/supabase/{client,server}.ts` (browser and server clients from `@supabase/ssr`)
-   - `proxy.ts` at the root (session refresh with `getClaims()`, cache headers copied)
-3. **Data layer:** rewrite each `entities/*/api/api.ts` to supabase-js queries and RPCs, with row → type mappers. The call sites:
-   - `Settings`, `Menu`, `Page`, `Blog`, `User`, `Order` in `entities/`
-   - `features/Auth/api/api.ts`, `features/Form/sendContactForm/api/api.ts` and `features/Order/placeOrder/api/api.ts`
-   - the forgot-password call in `ModalResetPassword.tsx`
+2. **Dependencies and env.**
+   - **`frontend/package.json`**, all pinned exactly:
+     - `@supabase/supabase-js` **2.119.0** (the root's version, so the repo has one)
+     - `@supabase/ssr` 0.12.7
+     - `sanitize-html` 2.18.2 and `@types/sanitize-html` 2.16.2 (Nest used 2.18.1)
+     - `@marsidev/react-turnstile` 1.6.3, or a hand-written widget: it's one script tag plus `turnstile.render()`. The library handles React's double effects and `reset()`.
+   - **Remove:** `openapi-typescript` and the `api:types` script.
+   - **`frontend/.env.example`** (and your `.env.local`):
+     - **delete** `DEV_API_URL`, `PROD_API_URL` and `NEXT_PUBLIC_API_URL`
+     - **keep** `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`; the key is now required
+     - **add, server only:**
+       - `SUPABASE_SECRET_KEY` (local: `npx supabase status`)
+       - `TURNSTILE_SECRET` (local: the test secret `1x0000000000000000000000000000000AA`)
+       - `CRON_SECRET` (any long random string; `openssl rand -hex 32`)
+     - **add, public:** `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (local: the test site key `1x00000000000000000000AA`)
+   - **`next.config.ts`:**
+     - delete the `env` block, `PHASE_PRODUCTION_BUILD` / `STAGING` and the three Nest `remotePatterns`
+     - keep the Storage pattern, `dangerouslyAllowLocalIP`, `minimumCacheTTL` and (until phase 9) `output: "standalone"`
+     - fail the build early if `NEXT_PUBLIC_SUPABASE_URL` or the publishable key is missing
+3. **Supabase clients and the proxy** (`src/shared/supabase/`). Separate entry points, no `index.ts`, so a Client Component can never pull in the secret key:
+   - **`public.ts`:** `publicClient`, one module-level client for both sides:
+     ```ts
+     export const publicClient = createClient<Database>(url, publishableKey, {
+       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: "sb-public" },
+     });
+     ```
+     The own `storageKey` keeps supabase-js from warning about two auth clients in one browser.
+   - **`client.ts`:** `supabase()` = `createBrowserClient<Database>(url, publishableKey)`. It's a singleton in the browser already.
+   - **`server.ts`** (`import "server-only"`): `async function createClient()` = `createServerClient<Database>` over `await cookies()`.
+     - `getAll` returns the request's cookies
+     - `setAll(cookiesToSet, headers)` sets them inside `try {}`: Server Components can't write cookies, and the proxy has already refreshed the session by then
+   - **`admin.ts`** (`import "server-only"`): `adminClient()` with `SUPABASE_SECRET_KEY`, no session (`persistSession: false`, `autoRefreshToken: false`). It throws a clear error if the key is missing.
+   - **`proxy.ts`** (session refresh), and `frontend/proxy.ts`, which only calls it:
+     ```ts
+     export async function updateSession(request: NextRequest) {
+       let response = NextResponse.next({ request });
+       const supabase = createServerClient<Database>(url, publishableKey, {
+         cookies: {
+           getAll: () => request.cookies.getAll(),
+           setAll(cookiesToSet, headers) {
+             cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+             response = NextResponse.next({ request });
+             cookiesToSet.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
+             // Cache-Control/Expires/Pragma: a CDN must never cache a Set-Cookie
+             Object.entries(headers).forEach(([key, value]) => response.headers.set(key, value));
+           },
+         },
+       });
+       await supabase.auth.getClaims(); // refreshes an expired token; nothing between this and the return
+       return response;
+     }
+     ```
+     - **Check `setAll`'s exact signature** in the installed `@supabase/ssr` typings before copying.
+     - **Matcher:** every path except `_next/static`, `_next/image`, `favicon.ico` and image and font files.
+     - **No redirects in the proxy.** The account page decides on the client, as today. The proxy only keeps the cookies fresh.
+4. **Types and errors** (`src/shared/api/`).
+   - **`types.ts`, by hand, with the same exported names.** About 30 files import `Settings`, `MenuItem`, `SectionOf`, `Media` and the rest from `@/shared/api`, and they stay untouched.
+     - Port each from `schema.ts`, with these changes:
+       - **`Media`** = phase 5's `StorageMedia` (`{id, path, alt, width, height}`); `url` and `formats` go
+       - **`User`:** `{id, name, email, phone, address, role, createdAt, pendingEmail}`. `emailVerified` goes: Auth refuses unconfirmed sign-ins, so a signed-in user is confirmed. `pendingEmail` is `new_email` during an email change.
+       - **`Order`** (history) = `PlacedOrder` plus `legacyItemsText` (`customer_order.legacy_dishes_text`)
+       - **Enums** (`ShippingMethod`, `MenuKey`, the order status, the role) come from `Database["public"]["Enums"]`
+       - **The section union** (`PageSection`, `SectionOf`, `SectionItem`): exactly `get_page`'s output (phase 4 kept the DTO field names, camelCase)
+     - Delete `schema.ts` and `AuthResult`.
+   - **`client.ts`** shrinks to `ApiError`, `FieldError` and `errorFromResponse`, plus a `postJson(path, body)` for the site's own two routes. `apiFetch`, `apiRequest`, `apiUrl`, `apiBaseUrl` and `Query` go.
+   - **`supabaseErrors.ts`:** `toApiError(error: AuthError | PostgrestError): ApiError`. It keeps the Supabase code (`error.code`) as the `ApiError` code; network failures become `NETWORK_ERROR` (status 0).
+   - **`errors.ts`:** messages and fields for the new codes:
 
-   Entity types become aliases or mappers of `Database` rows instead of `schema.ts` (delete it and the `api:types` script).
-4. **Session:**
-   - **Delete:** `app/api/auth/*` and `src/shared/session/{refresh,authFetch}.ts`.
-   - **Rework** `src/app/SessionBootstrap`: `onAuthStateChange` fills the zustand store with the profile.
-   - **Account forms:**
-     - sign-in and sign-up call supabase-js with `captchaToken`. First create the Turnstile widget (hostnames `localhost` and the Vercel domain) and enable `[auth.captcha]` (`provider = "turnstile"`, `secret = "env(…)"`), moved here from phase 2
-     - a "send the link again" action (`auth.resend`), since email links now last 1 h (phase 2, `otp_expiry`)
-     - change password and email use `updateUser` (S8)
-     - verify-email and reset-password use the `/auth/confirm` route handler and the existing pages
-5. **Route handlers:** `app/api/orders/route.ts` and `app/api/contact/route.ts` (S6, S7), each with a Jest test. Mock Supabase and Mailgun; cover the 409 mapping, the rate limit and the guest vs. signed-in user id.
-   - **Calls (phase 4):**
-     - `hit_rate_limit({ p_key, p_max, p_window: '1 hour' })` first: false → 429. Keys: `order:user:<id>` or `order:ip:<ip>` (10), `contact:<ip>:<lowercased email>` (5).
-     - Then `place_order({ p_items, p_name, …, p_user_id })` with the **secret key**. `p_user_id` comes from `getClaims()`; leave it out for guests.
-     - The returned order (Nest's `OrderDto`) feeds the emails.
-   - **Error mapping** (`error.message` is the code):
-     - `PRODUCTS_UNAVAILABLE` → 409 with `details: JSON.parse(error.details)`
-     - `INVALID_ITEMS` → 400
-     - `ACCOUNT_INACTIVE` → 401
-     - `ORDER_TOO_LARGE` → 400
-     - SQLSTATE `23514` (a table check) → 400
-     - anything else → 500, without the database message
-6. **Sanitizing:** `src/shared/lib/sanitize.ts` (S11), called in the `Product` and `Page` mappers. The render sites are `ContentBlock`, `ProductCard`, `VideoWidget`, `ContactUs` and `ImageBanner`.
-7. **Keep-alive:** `app/api/keep-alive/route.ts` (protected by `CRON_SECRET`, one cheap select) and a daily cron in `vercel.json` (S2).
-8. **Done when:**
-   - Jest is green and the old client and session tests are replaced
-   - a browser run against the local stack passes: homepage, all 9 pages, a news post, register → confirm → login, profile update, password reset, checkout as guest and customer (409 per line), my orders, the contact form
+     | Code | Field | Message (draft, adjust freely) |
+     |---|---|---|
+     | `invalid_credentials` | | Невірна пошта або пароль. |
+     | `email_not_confirmed` | | Спершу підтвердьте пошту: посилання в листі. (with "send again", step 7) |
+     | `user_banned` | | today's `ACCOUNT_BLOCKED` text |
+     | `user_already_exists`, `email_exists` | `email` | today's `EMAIL_TAKEN` text |
+     | `current_password_invalid` | `currentPassword` | today's `WRONG_PASSWORD` text |
+     | `current_password_required` | `currentPassword` | Введіть поточний пароль. |
+     | `same_password` | `newPassword` | Новий пароль збігається з поточним. |
+     | `weak_password` | `password` / `newPassword` | Пароль закороткий (щонайменше 8 символів). |
+     | `otp_expired` | | today's `INVALID_TOKEN` text |
+     | `captcha_failed`, `CAPTCHA_FAILED` | | Перевірка «я не робот» не пройшла. Спробуйте ще раз. |
+     | `over_email_send_rate_limit` | | Забагато листів за годину. Спробуйте пізніше. (S15 addendum) |
+     | `email_address_not_authorized` | | На цю адресу зараз не можемо надіслати лист. (S15 addendum: the built-in mailer reaches team members only) |
+     | `over_request_rate_limit`, any 429 | | today's 429 text |
+
+     - **The 429 text:** without `Retry-After` it reads "спробуйте пізніше", not today's "за 1 хв". `hit_rate_limit` doesn't return when the window ends.
+     - **Check violations (`23514`) on `profiles`:** map the constraint name in `error.message` to its field (`CHK_profiles_phone` → `phone`, and so on).
+   - **Delete** `src/shared/session/{authFetch,refresh}.ts` and their tests.
+     - `store.ts` keeps `status` (`unknown | authenticated | anonymous`) and loses `accessToken`.
+     - `notFoundOn404` stays: the entity APIs throw `ApiError(404)` for a missing row.
+5. **Public reads** (`entities/*/api/api.ts`). Each uses `publicClient`, selects only the columns it maps, and maps rows to the `types.ts` shapes in a pure `mappers.ts` with Jest tests. The query keys and hooks stay.
+
+   | Entity | Query | Notes |
+   |---|---|---|
+   | `Settings` | `site_settings` with `share:media!seo_share_image_id(id,path,alt,width,height)`, `.single()` | `seo` from `seo_title`, `seo_description` and the image |
+   | `Menu` | `menu_item` with `menu!inner(key)`, `.eq("menu.key", key)`, ordered by `item_group`, `position`, `id` | `class_name` → `className`, `item_group` → `group`; the enum's declared order puts `main` first (check it) |
+   | `Page` | `rpc("get_page", { p_slug })` | `null` → `ApiError(404)`; sanitize the HTML fields (step 6) |
+   | `Blog` list | `blog_post` with `image:media!image_id(…)` and `categories:blog_category(id,name,slug)`, `{ count: "exact" }`, `.range()`, ordered by `published_at desc, id` | see the category filter below; `excerpt` only, never `text` (S13) |
+   | `Blog` post | the same plus `text`, the SEO columns and the share image, `.eq("slug", slug).maybeSingle()` | `null` → `ApiError(404)` |
+
+   - **Filtering posts by a category slug** without losing the post's other categories: embed the relation twice, `categories:blog_category(id,name,slug), only:blog_category!inner(slug)`, then `.eq("only.slug", category)`.
+   - **Published only, explicitly** (`.not("published_at", "is", null).lte("published_at", now)`), although RLS already does it for anon. It costs nothing and holds even if someone switches the client.
+   - **`Paginated<T>`** keeps `{data, meta: {page, pageSize, total, pageCount}}`, from `count` and the range.
+   - **One request per render for SEO.** `generateMetadata` (`PageSEO`) and the page both load the page and the settings. Nest's GETs were deduped by Next's fetch memoization; `get_page` is a POST RPC, so it isn't.
+     - Wrap the server-side loaders in React's `cache()`: `getPage(slug)` and `getSettings()` in each slice's `index.server.ts`.
+     - `PageSEO` and the pages (`Subpage`, `NewsPost`, `MainLayout`) call those; `fetchQuery` keeps feeding the client cache.
+   - **Media:**
+     - `MediaImage` uses `storageImageProps`, and its `format` prop becomes **`sizes`**. Size each caller from its layout (e.g. `ShopCartItem` ≈ `"96px"`, `ProductCard` ≈ `"(max-width: 768px) 50vw, 25vw"`).
+     - `PageSEO` uses `storageUrl`.
+     - Delete `mediaUrl`, `imageProps`, `prefixContentImages` and their tests. The import already rewrote content images to Storage URLs.
+   - **The cart in `localStorage`** holds `Media` objects of the old shape. On `localhost:3000`, a cart left over from the Nest-era site would break `MediaImage`. Bump the persist `version` with a `migrate` that empties old carts.
+6. **Sanitizing (S11):** `src/shared/lib/sanitize.ts`, a port of `api/src/common/html/sanitize.ts`, with its spec.
+   - **`sanitizeRichHtml(html)` and `sanitizeEmbed(html)`:** the same allow-lists, styles, `EMBED_HOSTS` and the `rel="noopener noreferrer"` rule. Images allow only `http`/`https`: content images are full Storage URLs now.
+   - **Called in the mappers, never in widgets:**
+     - `Product.description` (inside `get_page`'s products)
+     - the rich fields from Nest's `RICH_HTML_FIELDS`: `image-banner.text`, `video.description`, `content.content`, `contact.content` and `contact.secondaryContent`
+     - embeds from `EMBED_FIELDS`: `content.embedCode`, `contact.mapEmbedCode`; `null` when nothing allowed is left
+   - **The render sites** (`ContentBlock`, `ProductCard`, `VideoWidget`, `ContactUs`, `ImageBanner`) drop `prefixContentImages` and render the already-clean string.
+   - **Bundle cost:** the mappers also run in the browser (react-query refetches), so `sanitize-html` ships to the client. Note its size in the `next build` output. It's the price of one code path; Nest cleaned on save instead.
+7. **Auth.**
+   - **Turnstile (moved here from phase 2):**
+     - **Create the widget** in the Cloudflare dashboard (new account or widget, I3). Hostnames: `localhost` and, in phase 9, the Vercel domain. Locally, the test keys from step 2 are enough.
+     - **`supabase/config.toml`:**
+       ```toml
+       [auth.captcha]
+       enabled = true
+       provider = "turnstile"
+       secret = "env(SUPABASE_AUTH_CAPTCHA_SECRET)"
+       ```
+       - `supabase/.env.local` (ignored by `.env*`): `SUPABASE_AUTH_CAPTCHA_SECRET=1x0000000000000000000000000000000AA`
+       - `supabase/.env.example`: the same line, tracked
+       - then `npm run db:stop && npm run db:start`
+     - **CI's `db` job** starts the stack, so give it the same test secret as a job `env` (it's public).
+     - **Phase 9 warning:** `supabase config push` pushes values from `.env.local` too. Run `supabase config diff` first, and set the real secret for the remote project.
+     - **Captcha now guards every password sign-in, sign-up, reset and resend.** Each needs `options: { captchaToken }`.
+       - **The smoke scripts:** `auth-smoke`, `rls-smoke` and `logic-smoke` send the test token `XXXX.DUMMY.TOKEN.XXXX`
+       - **The admin's login (phase 8)** needs the widget too; noted there
+       - Admin API calls (the import, the seed) aren't affected
+     - **The component:** `shared/ui/forms/Turnstile`, from `NEXT_PUBLIC_TURNSTILE_SITE_KEY`. It reports the token to Formik and exposes `reset()`.
+       - Tokens are single-use and expire after 5 minutes, so reset the widget after every submit, success or failure.
+       - Submit stays disabled until there's a token.
+   - **Session (`src/app/SessionBootstrap`, `features/Auth/model/session.ts`):**
+     - subscribe once with `supabase().auth.onAuthStateChange`
+       - `INITIAL_SESSION` / `SIGNED_IN` with a user → load the profile if the user id changed, then status `authenticated`
+       - no session → status `anonymous`
+       - `USER_UPDATED` → reload the profile (`pendingEmail`)
+       - `SIGNED_OUT` → clear the user and remove the `myOrders` queries
+     - keep the callback quick: start the profile load and don't wait for it; events are delivered in order
+     - **The profile:** `profiles` `.select("id,name,email,phone,address,role,created_at").eq("id", user.id).single()`, plus `user.new_email`. It lives in `entities/User/api`.
+     - Remove `restoreSession`'s legacy `localStorage` cleanup only if you're sure no browser still has the Strapi keys. It's harmless to keep.
+   - **`app/auth/confirm/route.ts`** (`GET`), where the templates link (phase 2):
+     ```ts
+     const TYPES = ["email", "recovery", "email_change"] as const;
+     // next: relative paths only ("/…"; not "//…" or "/\…"): never an open redirect
+     const next = safePath(searchParams.get("next")) ?? "/account";
+     if (tokenHash && isType(type)) {
+       const { error } = await (await createClient()).auth.verifyOtp({ type, token_hash: tokenHash });
+       if (!error) redirect(next);
+     }
+     redirect(`${next}?link=invalid`);
+     ```
+     - `verifyOtp` sets the session cookies through `server.ts`, and `redirect()` keeps them.
+     - **Two kinds of "success":** the first link of a double-confirmed email change returns no error and no new session (the other address must confirm too). The account page shows that from `pendingEmail`.
+     - **Mail scanners** that pre-open links (some corporate mail filters) can spend the single-use token. The "send again" actions below are the fallback.
+     - **Test** `safePath` with `"/account"`, `"//evil.com"`, `"/\\evil.com"`, `"https://evil.com"`, `""` and `null`.
+   - **The forms** (each in `features/Auth/model/hooks.ts`, which now calls `supabase().auth`):
+     - **Sign in:** `signInWithPassword({ email, password, options: { captchaToken } })`.
+       - On `email_not_confirmed`, show a "send the link again" button: `auth.resend({ type: "signup", email, options: { captchaToken } })`.
+     - **Sign up:** `signUp({ email, password, options: { data: { name, phone }, captchaToken } })`.
+       - **No session comes back** (confirmations on). Replace the form with "check your inbox" and the "send again" button; today's flow signed the user in at once.
+       - Treat `user_already_exists` as `EMAIL_TAKEN` (that's what the local stack returns). Also treat an empty `user.identities` as "check your inbox": hosted projects may answer that way instead.
+       - **The phone:** `handle_new_user` stores only the name, and nobody can update the profile before confirming. Add a migration `…_signup_phone.sql`:
+         - `create or replace` the function to also store `raw_user_meta_data ->> 'phone'`, trimmed, **only if** it matches the `CHK_profiles_phone` pattern (otherwise `null`), so a bad value never blocks a sign-up
+         - the user can edit metadata later, but the trigger runs on insert only
+         - extend the pgTAP profile test (valid → stored, invalid → `null`), then `db lint` and `db:types`
+     - **Sign out:** `signOut({ scope: "local" })`, as Nest's logout (this device only). The default `global` would end every device.
+     - **Forgot password** (`ModalResetPassword`): `resetPasswordForEmail(email, { captchaToken })`; no `redirectTo` (the template builds the link). The answer stays the same whether or not the address exists.
+     - **Reset password** (`/reset-password`; the link signs the user in through `/auth/confirm`):
+       - no session, or `?link=invalid` → "the link is invalid or expired; request a new one"
+       - otherwise `updateUser({ password })`: email-link sessions don't need `current_password` (phase 2). Then `signOut({ scope: "others" })`: Nest ended every other session on reset.
+       - `current_password_required` here means a normal session, not a link: show the same "request a new link" text
+       - **Deviation:** the user stays signed in afterwards; Nest signed them out
+       - the page keeps `referrer: no-referrer` and `noindex`; `useHashToken` goes
+     - **Change password:** `updateUser({ password: newPassword, current_password: currentPassword })`, then `signOut({ scope: "others" })`. The 401 retry in `useChangePassword` goes.
+     - **Profile** (`UserInfoForm`):
+       - `name`, `phone` and `address` via `from("profiles").update(…).eq("id", id).select(…).single()`; the column grants allow exactly these
+       - a new email via `auth.updateUser({ email })`, then "confirm the change in **both** inboxes" (`double_confirm_changes`)
+       - **Deviation:** the current-password field for email changes goes. Supabase doesn't check it, and confirming from the old inbox protects the change instead.
+     - **`UserInfo`:** "not confirmed / send again" becomes "change to `pendingEmail` pending" with `auth.resend({ type: "email_change", email: pendingEmail })`.
+     - **Delete:**
+       - `app/(main)/verify-email/` and `src/pages/verifyEmail`: confirmation links now land on `/auth/confirm` → `/account`
+       - `useHashToken` and its test
+       - `app/api/auth/` (all five routes and `_lib`)
+   - **Account page messages:** `?link=invalid` → "the link is invalid or expired" with the "send again" action.
+8. **"My" data** (`entities/Order`, `entities/User`, with the user client):
+   - **My orders:**
+     ```ts
+     .from("customer_order")
+     .select("id, number, status, shipping_method, name, email, phone, address, comments, subtotal, legacy_dishes_text, created_at, items:order_item(product_id, title, unit_price, quantity, line_total, position)", { count: "exact" })
+     .eq("user_id", userId) // RLS lets staff read every order: never rely on it alone here
+     .order("created_at", { ascending: false }).order("id")
+     .order("position", { referencedTable: "order_item" })
+     .range(from, to)
+     ```
+     Map it to `Order` (`legacyItemsText` for the old Strapi orders).
+   - The hooks get `userId` from the user store and stay disabled until it's there.
+9. **Route handlers (S6, S7):** `app/api/orders/route.ts` and `app/api/contact/route.ts`.
+   - **Keep each `route.ts` thin.** The logic sits in each feature's `server/` folder, exported through its `index.server.ts`, as a function with injected dependencies (clients, mailer, Turnstile check), so Jest can test it without Next.
+   - **Shared server helpers** (`import "server-only"`):
+     - `shared/lib/turnstile/verify.ts`: `verifyTurnstile(token, ip)`. It POSTs `secret`, `response` and `remoteip` to `https://challenges.cloudflare.com/turnstile/v0/siteverify` with a short timeout, and **fails closed** (no answer = refused).
+     - `shared/lib/http/`:
+       - `jsonError(status, code, message, details?)` in today's `{error: {status, code, message, details?}}` shape, with `Cache-Control: no-store`
+       - `clientIp(request)`: `x-vercel-forwarded-for`, then the first `x-forwarded-for` entry, then `"local"`. On Vercel the platform sets these; locally every guest shares one key.
+   - **`POST /api/orders`.** Body: today's `CreateOrder` plus `captchaToken` and `asUser: boolean`. Steps:
+     1. Bad JSON → 400 `BAD_REQUEST`.
+     2. `verifyTurnstile` fails → 400 `CAPTCHA_FAILED`.
+     3. The user: `(await createClient()).auth.getClaims()` → `sub`.
+        - If `asUser` is true and there are no claims → 401 `UNAUTHORIZED` ("sign in again").
+        - This keeps Nest's rule: an order from someone who thinks they're signed in never silently becomes a guest's.
+     4. Rate limit: `adminClient().rpc("hit_rate_limit", { p_key, p_max: 10, p_window: "1 hour" })`. The key is `order:user:<sub>` or `order:ip:<ip>`. `false` → 429 `TOO_MANY_REQUESTS`.
+     5. Validate with yup (the `shared/lib/validation` fields, the address required for delivery) → 400 with `details` per field.
+     6. `adminClient().rpc("place_order", { p_items, p_name, p_email, p_phone, p_shipping_method, p_address, p_comments, p_user_id })`:
+        - omit `p_user_id` for guests
+        - map errors as phase 4 recorded them (`error.message` is the code):
+
+          | Code | Response |
+          |---|---|
+          | `PRODUCTS_UNAVAILABLE` | 409 with `details: JSON.parse(error.details)` |
+          | `INVALID_ITEMS`, `ORDER_TOO_LARGE` | 400 |
+          | `ACCOUNT_INACTIVE` | 401 |
+          | SQLSTATE `23514` | 400 |
+          | anything else | 500, logged by code only, without the database message |
+     7. `after(async () => { … })`: `mailer().notifyShop(orderShopNotification(order, { registered: Boolean(sub) }))`, then `mailer().mailCustomer(orderConfirmation(order))`. Both never throw.
+     8. 201 `{ data: order }` (`PlacedOrder`). `Checkout` takes `PlacedOrder` instead of `Order`.
+   - **`POST /api/contact`.** Body: `{name, email, message, website, captchaToken}`.
+     1. A filled honeypot (`website`) → 204 and nothing stored (as Nest).
+     2. Turnstile, as above.
+     3. Rate limit: `contact:<ip>:<lowercased email>`, 5 an hour.
+     4. yup.
+     5. `rpc("submit_contact", …)`.
+     6. `after()`: `notifyShop(contactNotification(values))`.
+     7. 204.
+   - **Client side:**
+     - `features/Order/placeOrder/api` and `features/Form/sendContactForm/api` call `postJson("/api/orders" | "/api/contact", …)` and throw `ApiError` from the response, as today
+     - `CheckoutForm` keeps its 409 handling. It sends `asUser: status === "authenticated"` and the widget's token.
+     - `ContactForm` gets the widget too
+   - **Every request counts toward the limit, even a failing one** (as Nest).
+10. **Keep-alive (S2):** `app/api/keep-alive/route.ts`.
+    - `GET` only. It refuses with 401 unless `CRON_SECRET` is set **and** the header equals `Bearer ${CRON_SECRET}`, so an unset secret can't match `"Bearer undefined"`.
+    - Then one cheap read: `publicClient.from("site_settings").select("id").limit(1)`. 204 on success, 500 otherwise; `no-store`.
+    - `frontend/vercel.json`: `{ "crons": [{ "path": "/api/keep-alive", "schedule": "0 6 * * *" }] }`. Hobby allows daily at most, within the hour.
+    - Phase 8 may add the audit log's 90-day cleanup here.
+11. **Clean-up:**
+    - **Delete:**
+      - `src/shared/api/schema.ts`
+      - `src/shared/session/{authFetch,refresh}.ts`
+      - `app/api/auth/`, `app/(main)/verify-email/`, `src/pages/verifyEmail`
+      - `useHashToken`
+      - the old media helpers
+      - `src/shared/lib/testing/fakeResponse.ts`, if nothing uses it any more
+    - **Then nothing may mention the old API:** `grep -rn -E "API_URL|apiFetch|authFetch|/uploads|kozyr\.info|1339" frontend/src frontend/app frontend/next.config.ts` finds nothing.
+    - **Update `frontend/README.md`** if it describes the API setup.
+12. **Tests (Jest):**
+    - **Mappers:** settings, menu, blog (list and post), page (each section type's sanitizing), orders and profile
+    - **`sanitize.ts`:** the ported spec (scripts, `on*` attributes, `javascript:` links, `url()` styles, iframes from other hosts, `rel` on `_blank`)
+    - **`toApiError` and the messages:** every code in the step 4 table, plus a `23514` on the phone
+    - **`/auth/confirm`:** `safePath`; success redirects to `next`; failure redirects to `next?link=invalid`; an unknown `type` never calls `verifyOtp`
+    - **The two route handlers** (mocked clients, mailer and Turnstile):
+      - Turnstile refused
+      - 429
+      - 400 from yup
+      - each RPC error code
+      - `asUser` without a session → 401
+      - guest vs signed-in `p_user_id` (never from the body)
+      - mail sent through `after()` only on success
+      - the honeypot
+    - **Keep-alive:** no header, a wrong one, an unset `CRON_SECRET`, success
+    - **The auth hooks:** `features/Auth/model/hooks.test.tsx`, rewritten against a mocked `supabase()` (sign-up without a session, the `scope` of each `signOut`)
+    - **Delete** the tests of deleted code (`authFetch`, `session`, `client`'s fetch parts, the auth API).
+13. **Update the plan:** tick phase 7 and record the deviations:
+    - the reset leaves the user signed in
+    - no current password for email changes
+    - captcha on every auth call, smoke scripts included
+    - the signup phone migration
+    - anything else found
+14. **Done when:**
+    - lint, typecheck and Jest are green; `db:test`, `db lint` and the types check too (the phone migration)
+    - all three smoke scripts pass with the test captcha token (`rls:smoke` and `logic:smoke` after `npm run db:reset`, as before)
+    - `next build` succeeds without any `API_URL`, and the clean-up grep (step 11) finds nothing
+    - **a browser run against the local stack** (`next dev`, then once more with `next build && next start`):
+      - the homepage, all 10 imported pages and a news post (images from Storage, no console errors)
+      - a news list filtered by category
+      - register → the Mailpit link → `/account`, with the phone stored
+      - sign out and in; a wrong password; "send again" for an unconfirmed address
+      - a profile update; an email change confirmed from both inboxes
+      - change password; then forgot password → reset
+      - checkout as a guest and as a customer; a 409 per line, by making a product unavailable in Studio
+      - my orders: the customer's own only, also when signed in as `editor@example.com`
+      - the contact form; Mailpit shows the shop notifications
+      - an imported account (your own) signs in with its old password: the last open item from phase 6
+      - `curl` the keep-alive without and with the secret
+
+- ✅ **Done (2026-12-02)**, implemented by Claude at the user's request. **Still open: the browser run** (see "Left for the user").
+  - **Dependencies** (pinned): `@supabase/supabase-js` 2.119.0, `@supabase/ssr` 0.12.7, `sanitize-html` 2.18.2 (+ `@types/sanitize-html` 2.16.2), `@marsidev/react-turnstile` 1.6.3. `openapi-typescript` and `api:types` removed.
+  - **Clients** (`src/shared/supabase/`): `publicClient()`, `supabase()` (browser), `createClient()` + `sessionUserId()` (server), `adminClient()` (server only), `updateSession()` behind `frontend/proxy.ts`.
+  - **Types and errors** (`src/shared/api/`): `types.ts` by hand with the same names; `client.ts` is `ApiError`, `errorFromResponse`, `postJson`; `supabaseErrors.ts` (`toApiError`, `throwIfError`); `errors.ts` with the Supabase codes. `schema.ts` deleted.
+  - **Public reads:** Settings, Menu, Blog and Page through `publicClient()` with tested mappers; React `cache()` loaders in each slice's `index.server.ts` (`getSettings`, `getPage`, `getBlogPost`) used by the layouts, pages and `PageSEO`.
+  - **Sanitizing:** `src/shared/lib/sanitize.ts` (the Nest allow-list, its 35 spec cases ported), applied in the Page mapper to the rich and embed fields and product descriptions.
+  - **Auth:** `features/Auth` on supabase-js (captcha on every call, `signOut` scopes, `current_password`, `updateUser({ email })`); `SessionBootstrap` follows `onAuthStateChange`; `app/auth/confirm/route.ts` (`confirmTarget`, `safePath`); the forms, the reset page and the account page rewritten. Deleted: `app/api/auth/*`, `verify-email`, `useHashToken`, `authFetch`, `refresh`.
+  - **"My" data:** profile (`userApi.load/update`) and my orders (`.eq("user_id", …)`), with the profile's `pendingEmail`.
+  - **Route handlers:** `app/api/orders` and `app/api/contact` (logic in each feature's `server/`, dependencies injected), `app/api/keep-alive` + `frontend/vercel.json` (daily at 06:00 UTC), `app/api/pages/[slug]` (see deviations).
+  - **Database:** `20261202100000_signup_phone.sql` (`handle_new_user` stores a valid sign-up phone); `004_profiles` 9 → 12 assertions; **394 pgTAP in all**. `[auth.captcha]` on (Turnstile, `env(SUPABASE_AUTH_CAPTCHA_SECRET)` from `supabase/.env.local`; `supabase/.env.example` tracked); CI's `db` job gets the test secret.
+  - **Smoke scripts:** `auth`, `rls` and `logic` send the test captcha token. New **`npm run site:smoke`** (`scripts/site-smoke.mjs`, 22 checks over HTTP against the running site; it cleans up after itself).
+  - **Verification:**
+    - frontend: lint clean, typecheck clean, **Jest 198 passed** (2 skipped: Mailpit), `next build` ok
+    - `db:test` 394/394, `db lint` clean, types unchanged; import tests 51/51
+    - `auth:smoke` 17/17 (imported data and seed); `rls:smoke` 18/18 and `logic:smoke` 10/10 after `db:reset`
+    - `site:smoke` 22/22 with `next build && next start` (twice, imported data), with `next dev`, and on the seed: every published page 200 without `/uploads`, Storage images served as WebP, real 404s, `/api/pages`, sign-up → Mailpit → `/auth/confirm` → `/account` with session cookies and the phone stored, a spent link → `?link=invalid`, no off-site redirects, reset link → `/reset-password`, guest and signed-in orders (priced by the database, linked to the session's account), `asUser` without a session → 401, no captcha → 400, an unavailable product → 409 naming `items.1.productId`, field errors, the editor's unfiltered orders vs. their own, the phone check, contact 204 + shop email, the honeypot, the 6th message → 429, keep-alive 401/204
+    - the clean-up grep (step 11) finds nothing in code; `frontend/README.md` rewritten
+    - afterwards the local stack was re-imported (phase 6 command, all checks passed), so it holds the imported data again
+  - **Deviations:**
+    - **Pages reach the browser already sanitized.** `sanitize-html` (with `postcss`) put a 300 KB chunk (100 KB gzipped) into the client bundle, because the page query refetches in the browser. Now the Page mapper runs only on the server (`pageApi` is exported from `index.server.ts`), and the browser's refetches use **`GET /api/pages/[slug]`** (`fetchPage`). The client JS went from ~481 KB to ~422 KB gzipped, and no chunk contains the sanitizer.
+    - **`resend({ type: "email_change" })` needs the captcha too** (checked on the local stack); the account page shows the widget when "send again" is clicked.
+    - **Turnstile's test secret accepts any non-empty token** (checked), not only `XXXX.DUMMY.TOKEN.XXXX`; a missing token is still refused. Production uses the real secret.
+    - **`/api/contact` validates before the rate limit** (the key needs a valid email); `/api/orders` keeps the plan's order.
+    - **`next.config.ts` checks the Supabase env only for `dev`, `build` and `start`**, since `next/jest` loads the config without it.
+    - **Jest transforms `htmlparser2` and its `dom*`/`entities` packages** (ES modules only), set in `jest.config.mjs`.
+    - **The cart's storage version is 2**: older carts (Nest-era image shape) are emptied.
+    - As planned: the reset leaves the user signed in (others signed out); no current password for email changes; `signOut({ scope: "local" })`.
+  - **Found while building:**
+    - signing up an existing address on the local stack → `user_already_exists` (mapped to the email field); the hosted service may instead answer without an error, which the form also shows as "check your inbox"
+    - the 22 site checks consume real order numbers (sequence gaps) and count against the local rate limits (1 guest order and 6 contact messages per run)
+    - `next dev` wrote the expected "agent rules" block into `frontend/AGENTS.md` (step 1); commit it
+    - `npm audit --omit=dev` lists 2 advisories from `next` and `sass` (not from this phase); `npm audit fix` (step 1's open item) covers them
+  - **Left for the user:**
+    - **the browser run** of step 14 (no browser tool was available to Claude): forms, the Turnstile widget, the session listener, hydration and console errors; `frontend/.env.local` already holds the local values (test Turnstile keys, a random `CRON_SECRET`)
+    - sign in with your own imported account and its old password (phase 6's last item)
+  - **Carried over:**
+    - **Phase 8:** the admin's login needs the Turnstile widget (noted in step 1 there)
+    - **Phase 9:** the real Turnstile widget and secret (site env and `[auth.captcha]`), `CRON_SECRET`, `supabase config diff` before `config push`
 
 ### 8. Admin (`admin/`)
 
 1. Add `ra-supabase-core` 4.x and `@supabase/supabase-js`. Then:
    - **Providers:** replace `providers/{http,dataProvider,authProvider}.ts` with `supabaseDataProvider` and `supabaseAuthProvider`.
    - **Roles:** `canAccess` reads the JWT's `user_role`, to hide UI only.
-   - **Login:** keep the custom `LoginPage`.
+   - **Login:** keep the custom `LoginPage`, and add the Turnstile widget: since phase 7, Auth requires a `captchaToken` on every password sign-in (`signInWithPassword({ …, options: { captchaToken } })`). Add the admin's Vercel domain to the widget's hostnames in phase 9.
 2. **Resources:**
    - switch to the table and view names and to snake_case sources
    - lifecycle callbacks (`withLifecycleCallbacks`) for the steps the data provider can't do:
@@ -1366,11 +1719,12 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
    - `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
    - `SUPABASE_SECRET_KEY` (server only)
    - `MAIL_ENABLED=true`, `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=465`, `SMTP_SECURE=true`, `SMTP_USER=resend`, `SMTP_PASSWORD` (a Resend API key), `MAIL_FROM=onboarding@resend.dev`, `MAIL_NOTIFY_TO` (the Resend account's address), `MAIL_CUSTOMER_COPIES=false` (S15)
-   - `TURNSTILE_SECRET` and `CRON_SECRET`
+   - `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET` and `CRON_SECRET` (the real widget's keys; add the Vercel domains to its hostnames)
 2. **Remote setup:**
    - `supabase db push`
    - `supabase functions deploy admin-users`
    - set the auth settings on the remote project (phase 2's `config.toml`): Site URL = the Vercel URL, redirect URLs, hook, templates and Turnstile; no SMTP (S15 addendum)
+   - **Captcha:** the real Turnstile secret, never the test one from `supabase/.env.local`. Run `supabase config diff` before any `config push`: CLI v3 pushes values from the env files too (phase 7, step 7)
 3. **Import (phase 6)** into the remote project, from the dump file and `api/uploads/`.
 4. **Check on the Vercel URL:** sign in as an imported customer, place an order (guest and customer), reset a password, and edit content in the admin as an editor.
 5. **Done when:** the new site runs on its own domain, the checks pass, and the original site still works unchanged.

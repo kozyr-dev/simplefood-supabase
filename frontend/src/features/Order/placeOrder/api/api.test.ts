@@ -1,41 +1,49 @@
-import type { CreateOrder } from "@/entities/Order";
-import { authFetch } from "@/shared/session";
-import { checkoutFormApi } from "./api";
+import { fakeResponse, apiError } from "@/shared/lib/testing/fakeResponse";
+import { checkoutFormApi, type PlaceOrderRequest } from "./api";
 
-jest.mock("@/shared/session", () => ({ authFetch: jest.fn() }));
+const mockFetch = jest.fn();
+global.fetch = mockFetch;
 
-const mockedAuthFetch = authFetch as jest.MockedFunction<typeof authFetch>;
-
-const order: CreateOrder = {
+const order: PlaceOrderRequest = {
   items: [{ productId: "019a-borsch", quantity: 2 }],
   name: "Олена",
   email: "o@example.com",
   phone: "+380 67 123 45 67",
   shippingMethod: "pickup",
+  captchaToken: "token",
+  asUser: false,
 };
 
 describe("checkoutFormApi.placeOrder", () => {
   beforeEach(() => {
-    mockedAuthFetch.mockReset();
-    mockedAuthFetch.mockResolvedValue({ data: { number: 8, subtotal: 17000 } });
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue(fakeResponse(201, { data: { number: 8, subtotal: 17000 } }));
   });
 
-  it("posts the lines and contact details as they are, with an optional token", async () => {
+  it("posts the order to the site's own route and returns the placed order", async () => {
     const placed = await checkoutFormApi.placeOrder(order);
 
-    expect(mockedAuthFetch).toHaveBeenCalledWith("/orders", { method: "POST", body: order, optional: true });
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe("/api/orders");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual(order);
     expect(placed).toEqual({ number: 8, subtotal: 17000 });
   });
 
-  it("never sends a price: the API prices the order itself", async () => {
+  it("never sends a price: the database prices the order", async () => {
     await checkoutFormApi.placeOrder(order);
 
-    expect(JSON.stringify(mockedAuthFetch.mock.calls[0][1])).not.toMatch(/price|amount|subtotal/);
+    expect(mockFetch.mock.calls[0][1].body).not.toMatch(/price|amount|subtotal/);
   });
 
-  it("passes the API's errors on", async () => {
-    mockedAuthFetch.mockRejectedValue(new Error("409"));
+  it("throws the route's 409 with the bad lines", async () => {
+    const lines = [{ field: "items.0.productId", messages: ["product is not available"] }];
+    mockFetch.mockResolvedValue(fakeResponse(409, apiError(409, "PRODUCTS_UNAVAILABLE", lines)));
 
-    await expect(checkoutFormApi.placeOrder(order)).rejects.toThrow("409");
+    await expect(checkoutFormApi.placeOrder(order)).rejects.toMatchObject({
+      status: 409,
+      code: "PRODUCTS_UNAVAILABLE",
+      details: lines,
+    });
   });
 });

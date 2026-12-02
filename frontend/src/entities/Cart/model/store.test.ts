@@ -20,9 +20,18 @@ describe("cart store", () => {
     expect(typeof store.getState().addItem).toBe("function");
   });
 
-  it("keeps a cart saved by this version", async () => {
-    const item = { id: "019a-borsch", title: "Борщ", image: null, price: 8500, amount: 2 };
+  it("empties a cart saved by the Nest-era site: its images have `url`, not a Storage path", async () => {
+    const image = { id: "m1", url: "/uploads/borsch.jpg", formats: null, alt: null, width: 1, height: 1 };
+    const item = { id: "019a-borsch", title: "Борщ", image, price: 8500, amount: 2 };
     const store = await loadCartWith({ state: { items: [item], totalAmount: 17000 }, version: 1 });
+
+    expect(store.getState()).toMatchObject({ items: [], totalAmount: 0 });
+  });
+
+  it("keeps a cart saved by this version", async () => {
+    const image = { id: "m1", path: "m1.jpg", alt: null, width: 1, height: 1 };
+    const item = { id: "019a-borsch", title: "Борщ", image, price: 8500, amount: 2 };
+    const store = await loadCartWith({ state: { items: [item], totalAmount: 17000 }, version: 2 });
 
     expect(store.getState()).toMatchObject({ items: [item], totalAmount: 17000 });
   });

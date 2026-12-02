@@ -2,7 +2,6 @@ import { JSX, useRef, useState } from "react";
 import clsx from "clsx";
 import Image from "next/image";
 import MediaImage from "@/shared/ui/base/MediaImage/MediaImage";
-import { prefixContentImages } from "@/shared/utils/helpers/media";
 import { formatPrice } from "@/shared/utils/helpers/money";
 import { useAddItemToCart } from "@/entities/Cart";
 import { Product } from "@/entities/Product";
@@ -88,7 +87,7 @@ export function ProductCard(props: Product): JSX.Element {
     <form className={styles["product-b"]} onSubmit={submitHandler}>
       <div className={styles["product-b__i"]}>
         <div className={styles["product-b__image"]}>
-          {props.image && <MediaImage media={props.image} format="small" />}
+          {props.image && <MediaImage media={props.image} sizes="(max-width: 768px) 50vw, 300px" />}
         </div>
         <div className={styles["product-b__description"]}>
           <h5 className={styles["product-b__title"]} onClick={toggleDetails}>
@@ -96,10 +95,7 @@ export function ProductCard(props: Product): JSX.Element {
           </h5>
           <div className={styles["product-b__details"]} ref={descriptionRef}>
             {props.description && (
-              <div
-                className={styles["product-b__desc"]}
-                dangerouslySetInnerHTML={{ __html: prefixContentImages(props.description) }}
-              />
+              <div className={styles["product-b__desc"]} dangerouslySetInnerHTML={{ __html: props.description }} />
             )}
             <p className={styles["product-b__meta"]}>
               {props.weight ? <span className={styles["weight"]}>{props.weight} г</span> : ""}

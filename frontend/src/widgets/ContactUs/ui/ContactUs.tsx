@@ -3,12 +3,12 @@
 import { JSX } from "react";
 import ReactMarkdown from "react-markdown";
 import { ContactUsProps } from "../model/types";
-import { prefixContentImages } from "@/shared/utils/helpers/media";
 import { ContactForm } from "./ContactForm";
 import styles from "./ContactUs.module.scss";
 
+/** Already sanitized by the Page mapper (S11). */
 function createMarkup(content: string) {
-  return { __html: prefixContentImages(content) };
+  return { __html: content };
 }
 
 export function ContactUs(props: ContactUsProps): JSX.Element {
@@ -31,7 +31,10 @@ export function ContactUs(props: ContactUsProps): JSX.Element {
                 </div>
                 <div className="basis-1/3">
                   {props.secondaryContent && (
-                    <div className={styles["content"]} dangerouslySetInnerHTML={createMarkup(props.secondaryContent)}></div>
+                    <div
+                      className={styles["content"]}
+                      dangerouslySetInnerHTML={createMarkup(props.secondaryContent)}
+                    ></div>
                   )}
                 </div>
                 <div className="basis-1/3">

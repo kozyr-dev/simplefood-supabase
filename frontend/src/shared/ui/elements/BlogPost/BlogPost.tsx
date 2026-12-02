@@ -13,7 +13,7 @@ const BlogPost: React.FC<BlogPostProps> = (props) => {
     <div className={`${styles["blog-post"]} ${styles[`blog-post--${props.layout || "slider"}`]}`}>
       {props.image && (
         <div className={styles["blog-post__image"]}>
-          <MediaImage media={props.image} format="medium" />
+          <MediaImage media={props.image} sizes="(max-width: 768px) 100vw, 576px" />
         </div>
       )}
       <div className={styles["blog-post__description"]}>
