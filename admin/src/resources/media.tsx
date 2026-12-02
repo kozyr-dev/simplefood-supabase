@@ -34,7 +34,7 @@ export const media: ResourceProps = {
   options: { label: 'Images' },
   list: () => (
     <List
-      sort={{ field: 'createdAt', order: 'DESC' }}
+      sort={{ field: 'created_at', order: 'DESC' }}
       filters={[
         <SearchInput key="q" source="q" alwaysOn />,
         <TextInput key="f" source="folder" />,
@@ -50,7 +50,7 @@ export const media: ResourceProps = {
         <TextField source="name" />
         <TextField source="folder" />
         <FunctionField label="Size" source="size" render={kilobytes} />
-        <DateField source="createdAt" label="Uploaded" />
+        <DateField source="created_at" label="Uploaded" />
       </Datagrid>
     </List>
   ),

@@ -21,7 +21,6 @@ import {
   DateField,
   DeleteWithConfirmButton,
   Edit,
-  Labeled,
   List,
   NumberField,
   RecordContextProvider,
@@ -42,7 +41,6 @@ import {
 import { useWatch } from 'react-hook-form';
 import { Link, useNavigate } from 'react-router-dom';
 import { PublishStateField, PublishedAtInput } from '../components/fields';
-import { Thumbnail } from '../components/media';
 import { move } from '../components/OrderedIdsInput';
 import { SeoInputs } from '../components/SeoInputs';
 import {
@@ -52,7 +50,7 @@ import {
   sectionDataToSave,
   type SectionType,
 } from '../lib/sections';
-import { adminActions } from '../providers/dataProvider';
+import { adminActions } from '../providers/actions';
 import { PUBLISH_STATES } from './blog';
 import { JsonDataInput } from '../sections/JsonDataInput';
 import { SectionDataForm } from '../sections/SectionForms';
@@ -60,14 +58,10 @@ import { SectionDataForm } from '../sections/SectionForms';
 const HOME = 'home';
 
 interface SectionRecord extends RaRecord {
-  pageId: string;
+  page_id: string;
   type: SectionType;
   data: Record<string, unknown>;
   position: number;
-  references?: Record<
-    string,
-    { id: string; label: string; thumbnailUrl?: string }[]
-  >;
 }
 
 /** The page's sections, in order: move, edit, delete, add. */
@@ -83,7 +77,7 @@ function PageSections() {
   } = useGetManyReference<SectionRecord>(
     'page-sections',
     {
-      target: 'pageId',
+      target: 'page_id',
       id: page?.id,
       pagination: { page: 1, perPage: 100 },
       sort: { field: 'position', order: 'ASC' },
@@ -191,7 +185,7 @@ function PageSections() {
               navigate('/page-sections/create', {
                 state: {
                   record: {
-                    pageId: page.id,
+                    page_id: page.id,
                     type: adding,
                     data: emptySectionData(adding as SectionType),
                   },
@@ -266,8 +260,8 @@ export const pages: ResourceProps = {
         <RaTextField source="title" />
         <RaTextField source="slug" />
         <PublishStateField label="State" sortable={false} />
-        <NumberField source="sectionCount" label="Sections" sortable={false} />
-        <DateField source="updatedAt" />
+        <NumberField source="section_count" label="Sections" sortable={false} />
+        <DateField source="updated_at" />
       </Datagrid>
     </List>
   ),
@@ -302,55 +296,6 @@ export const pages: ResourceProps = {
 
 /* ---------- Sections ---------- */
 
-/** The names behind the ids in `data`, as the API resolved them. */
-function References() {
-  const section = useRecordContext<SectionRecord>();
-  const refs = section?.references;
-  const entries = refs
-    ? Object.entries(refs).filter(([, list]) => list.length)
-    : [];
-  if (!entries.length) return null;
-  return (
-    <Labeled label="Linked records">
-      <Box>
-        {entries.map(([kind, list]) => (
-          <Box
-            key={kind}
-            sx={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: 1,
-              alignItems: 'center',
-              mb: 1,
-            }}
-          >
-            <Typography variant="caption" sx={{ width: 120 }}>
-              {kind}
-            </Typography>
-            {list.map((ref) =>
-              ref.thumbnailUrl ? (
-                <Thumbnail
-                  key={ref.id}
-                  media={{
-                    url: ref.thumbnailUrl,
-                    formats: null,
-                    alt: ref.label,
-                  }}
-                  size={40}
-                />
-              ) : (
-                <Typography key={ref.id} variant="body2">
-                  {ref.label}
-                </Typography>
-              ),
-            )}
-          </Box>
-        ))}
-      </Box>
-    </Labeled>
-  );
-}
-
 /** The form for the chosen type, or the JSON of `data`. */
 function SectionDataEditor() {
   const type = useWatch({ name: 'type' }) as SectionType | undefined;
@@ -372,22 +317,32 @@ function SectionDataEditor() {
   );
 }
 
-const toSave = (record: RaRecord) => ({
-  ...record,
-  data:
-    record.data && typeof record.data === 'object'
-      ? sectionDataToSave(
-          record.type as SectionType,
-          record.data as Record<string, unknown>,
-        )
-      : record.data,
-});
+/**
+ * The section to save. On edit, `type` comes from the stored record: the
+ * type select is disabled, and react-hook-form leaves disabled fields out
+ * of what it submits. Without the type, every field would be dropped and
+ * the section saved empty.
+ */
+export const toSave = (
+  record: RaRecord,
+  options?: { previousData?: RaRecord },
+) => {
+  const type = (record.type ?? options?.previousData?.type) as SectionType;
+  return {
+    ...record,
+    type,
+    data:
+      record.data && typeof record.data === 'object'
+        ? sectionDataToSave(type, record.data as Record<string, unknown>)
+        : record.data,
+  };
+};
 
 const backToPage = (
   _resource?: string,
   _id?: unknown,
   data?: Partial<RaRecord>,
-) => (data?.pageId ? `pages/${String(data.pageId)}` : 'pages');
+) => (data?.page_id ? `pages/${String(data.page_id)}` : 'pages');
 
 const TYPE_CHOICES = SECTION_TYPES.map((id) => ({
   id,
@@ -416,7 +371,6 @@ export const pageSections: ResourceProps = {
           helperText="A section keeps its type; add a new one for another"
         />
         <SectionDataEditor />
-        <References />
         <Alert severity="info" sx={{ mt: 2 }}>
           The site shows the change as soon as it is saved.
         </Alert>

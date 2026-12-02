@@ -11,6 +11,37 @@ export type Json =
 export type Database = {
   public: {
     Tables: {
+      audit_log: {
+        Row: {
+          actor: string | null;
+          at: string;
+          changed_columns: string[] | null;
+          id: number;
+          operation: string;
+          record_id: string;
+          table_name: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          actor?: string | null;
+          at?: string;
+          changed_columns?: string[] | null;
+          id?: never;
+          operation: string;
+          record_id: string;
+          table_name: string;
+        };
+        Update: {
+          actor?: string | null;
+          at?: string;
+          changed_columns?: string[] | null;
+          id?: never;
+          operation?: string;
+          record_id?: string;
+          table_name?: string;
+        };
+        Relationships: [];
+      };
       blog_category: {
         Row: {
           created_at: string;
@@ -221,6 +252,13 @@ export type Database = {
             foreignKeyName: 'customer_order_user_id_fkey';
             columns: ['user_id'];
             isOneToOne: false;
+            referencedRelation: 'admin_user';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'customer_order_user_id_fkey';
+            columns: ['user_id'];
+            isOneToOne: false;
             referencedRelation: 'profiles';
             referencedColumns: ['id'];
           },
@@ -331,6 +369,13 @@ export type Database = {
             foreignKeyName: 'menu_item_menu_id_fkey';
             columns: ['menu_id'];
             isOneToOne: false;
+            referencedRelation: 'admin_menu';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'menu_item_menu_id_fkey';
+            columns: ['menu_id'];
+            isOneToOne: false;
             referencedRelation: 'menu';
             referencedColumns: ['id'];
           },
@@ -375,6 +420,13 @@ export type Database = {
           updated_at?: string;
         };
         Relationships: [
+          {
+            foreignKeyName: 'order_item_order_id_fkey';
+            columns: ['order_id'];
+            isOneToOne: false;
+            referencedRelation: 'admin_order';
+            referencedColumns: ['id'];
+          },
           {
             foreignKeyName: 'order_item_order_id_fkey';
             columns: ['order_id'];
@@ -473,6 +525,13 @@ export type Database = {
           updated_at?: string;
         };
         Relationships: [
+          {
+            foreignKeyName: 'page_section_page_id_fkey';
+            columns: ['page_id'];
+            isOneToOne: false;
+            referencedRelation: 'admin_page';
+            referencedColumns: ['id'];
+          },
           {
             foreignKeyName: 'page_section_page_id_fkey';
             columns: ['page_id'];
@@ -704,6 +763,20 @@ export type Database = {
       };
     };
     Views: {
+      admin_audit_log: {
+        Row: {
+          actor: string | null;
+          actor_name: string | null;
+          at: string;
+          changed_columns: string[] | null;
+          id: number;
+          operation: string;
+          record_id: string;
+          table_name: string;
+        };
+        ComputedFields: never;
+        Relationships: [];
+      };
       admin_blog_post: {
         Row: {
           category_ids: string[] | null;
@@ -716,6 +789,7 @@ export type Database = {
           seo_share_image_id: string | null;
           seo_title: string | null;
           slug: string;
+          state: string | null;
           text: string;
           title: string;
           updated_at: string;
@@ -732,6 +806,7 @@ export type Database = {
           seo_share_image_id?: string | null;
           seo_title?: string | null;
           slug?: string | null;
+          state?: never;
           text?: string | null;
           title?: string | null;
           updated_at?: string | null;
@@ -747,6 +822,7 @@ export type Database = {
           seo_share_image_id?: string | null;
           seo_title?: string | null;
           slug?: string | null;
+          state?: never;
           text?: string | null;
           title?: string | null;
           updated_at?: string | null;
@@ -761,6 +837,188 @@ export type Database = {
           },
           {
             foreignKeyName: 'blog_post_seo_share_image_id_fkey';
+            columns: ['seo_share_image_id'];
+            isOneToOne: false;
+            referencedRelation: 'media';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      admin_contact_message: {
+        Row: {
+          created_at: string;
+          email: string;
+          handled: boolean | null;
+          handled_at: string | null;
+          id: string;
+          message: string;
+          name: string;
+          updated_at: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          created_at?: string | null;
+          email?: string | null;
+          handled?: never;
+          handled_at?: string | null;
+          id?: string | null;
+          message?: string | null;
+          name?: string | null;
+          updated_at?: string | null;
+        };
+        Update: {
+          created_at?: string | null;
+          email?: string | null;
+          handled?: never;
+          handled_at?: string | null;
+          id?: string | null;
+          message?: string | null;
+          name?: string | null;
+          updated_at?: string | null;
+        };
+        Relationships: [];
+      };
+      admin_menu: {
+        Row: {
+          created_at: string;
+          id: string;
+          item_count: number | null;
+          key: Database['public']['Enums']['menu_key'];
+          updated_at: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          created_at?: string | null;
+          id?: string | null;
+          item_count?: never;
+          key?: Database['public']['Enums']['menu_key'] | null;
+          updated_at?: string | null;
+        };
+        Update: {
+          created_at?: string | null;
+          id?: string | null;
+          item_count?: never;
+          key?: Database['public']['Enums']['menu_key'] | null;
+          updated_at?: string | null;
+        };
+        Relationships: [];
+      };
+      admin_order: {
+        Row: {
+          address: string | null;
+          comments: string | null;
+          created_at: string;
+          email: string;
+          id: string;
+          item_count: number | null;
+          legacy_dishes_text: string | null;
+          name: string;
+          number: number;
+          phone: string;
+          shipping_method: Database['public']['Enums']['shipping_method'];
+          status: Database['public']['Enums']['order_status'];
+          subtotal: number;
+          updated_at: string;
+          user_id: string | null;
+        };
+        ComputedFields: never;
+        Insert: {
+          address?: string | null;
+          comments?: string | null;
+          created_at?: string | null;
+          email?: string | null;
+          id?: string | null;
+          item_count?: never;
+          legacy_dishes_text?: string | null;
+          name?: string | null;
+          number?: number | null;
+          phone?: string | null;
+          shipping_method?:
+            Database['public']['Enums']['shipping_method'] | null;
+          status?: Database['public']['Enums']['order_status'] | null;
+          subtotal?: number | null;
+          updated_at?: string | null;
+          user_id?: string | null;
+        };
+        Update: {
+          address?: string | null;
+          comments?: string | null;
+          created_at?: string | null;
+          email?: string | null;
+          id?: string | null;
+          item_count?: never;
+          legacy_dishes_text?: string | null;
+          name?: string | null;
+          number?: number | null;
+          phone?: string | null;
+          shipping_method?:
+            Database['public']['Enums']['shipping_method'] | null;
+          status?: Database['public']['Enums']['order_status'] | null;
+          subtotal?: number | null;
+          updated_at?: string | null;
+          user_id?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'customer_order_user_id_fkey';
+            columns: ['user_id'];
+            isOneToOne: false;
+            referencedRelation: 'admin_user';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'customer_order_user_id_fkey';
+            columns: ['user_id'];
+            isOneToOne: false;
+            referencedRelation: 'profiles';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      admin_page: {
+        Row: {
+          created_at: string;
+          id: string;
+          published_at: string | null;
+          section_count: number | null;
+          seo_description: string | null;
+          seo_share_image_id: string | null;
+          seo_title: string | null;
+          slug: string;
+          state: string | null;
+          title: string;
+          updated_at: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          created_at?: string | null;
+          id?: string | null;
+          published_at?: string | null;
+          section_count?: never;
+          seo_description?: string | null;
+          seo_share_image_id?: string | null;
+          seo_title?: string | null;
+          slug?: string | null;
+          state?: never;
+          title?: string | null;
+          updated_at?: string | null;
+        };
+        Update: {
+          created_at?: string | null;
+          id?: string | null;
+          published_at?: string | null;
+          section_count?: never;
+          seo_description?: string | null;
+          seo_share_image_id?: string | null;
+          seo_title?: string | null;
+          slug?: string | null;
+          state?: never;
+          title?: string | null;
+          updated_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'page_seo_share_image_id_fkey';
             columns: ['seo_share_image_id'];
             isOneToOne: false;
             referencedRelation: 'media';
@@ -828,8 +1086,55 @@ export type Database = {
           },
         ];
       };
+      admin_user: {
+        Row: {
+          address: string | null;
+          banned_until: string | null;
+          blocked: boolean | null;
+          created_at: string;
+          email: string | null;
+          email_confirmed_at: string | null;
+          email_verified: boolean | null;
+          id: string;
+          name: string;
+          phone: string | null;
+          role: Database['public']['Enums']['user_role'];
+          updated_at: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          address?: string | null;
+          banned_until?: string | null;
+          blocked?: never;
+          created_at?: string | null;
+          email?: string | null;
+          email_confirmed_at?: string | null;
+          email_verified?: never;
+          id?: string | null;
+          name?: string | null;
+          phone?: string | null;
+          role?: Database['public']['Enums']['user_role'] | null;
+          updated_at?: string | null;
+        };
+        Update: {
+          address?: string | null;
+          banned_until?: string | null;
+          blocked?: never;
+          created_at?: string | null;
+          email?: string | null;
+          email_confirmed_at?: string | null;
+          email_verified?: never;
+          id?: string | null;
+          name?: string | null;
+          phone?: string | null;
+          role?: Database['public']['Enums']['user_role'] | null;
+          updated_at?: string | null;
+        };
+        Relationships: [];
+      };
     };
     Functions: {
+      admin_dashboard: { Args: Record<PropertyKey, never>; Returns: Json };
       get_page: { Args: { p_slug: string }; Returns: Json };
       has_role: {
         Args: { r: Database['public']['Enums']['user_role'] };
@@ -853,6 +1158,7 @@ export type Database = {
         };
         Returns: Json;
       };
+      prune_audit_log: { Args: Record<PropertyKey, never>; Returns: number };
       reorder_menu_items: {
         Args: {
           p_group: Database['public']['Enums']['menu_item_group'];

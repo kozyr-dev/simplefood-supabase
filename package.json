@@ -15,6 +15,7 @@
     "rls:smoke": "node scripts/rls-smoke.mjs",
     "logic:smoke": "node scripts/logic-smoke.mjs",
     "site:smoke": "node scripts/site-smoke.mjs",
+    "functions:smoke": "node scripts/functions-smoke.mjs",
     "import": "node --env-file=scripts/import/.env.local scripts/import/import.ts",
     "import:source:up": "node scripts/import/source.mjs up",
     "import:source:down": "node scripts/import/source.mjs down",

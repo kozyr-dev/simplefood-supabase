@@ -12,6 +12,7 @@ import { AppBarWithLogo, LoginPage } from './Branding';
 import { Dashboard } from './Dashboard';
 import { authProvider } from './providers/authProvider';
 import { dataProvider } from './providers/dataProvider';
+import { auditLog } from './resources/audit';
 import { blogCategories, blogPosts } from './resources/blog';
 import { productCategories, products } from './resources/catalog';
 import { contactMessages } from './resources/contact';
@@ -42,9 +43,9 @@ const AppLayout = ({ children }: LayoutProps) => (
 );
 
 /*
- * Served by the API at /admin/, same host: the refresh cookie and the
- * strict CSP depend on it. Hash routing (/admin/#/products), so the API
- * needs no fallback route.
+ * A static app on its own domain (Vercel, phase 9), talking to Supabase
+ * directly (providers/). Hash routing (/#/products), so the host needs no
+ * fallback route.
  */
 export function App() {
   return (
@@ -75,6 +76,7 @@ export function App() {
       <Resource {...blogCategories} />
       <Resource {...media} />
       <Resource {...users} />
+      <Resource {...auditLog} />
       <CustomRoutes>
         <Route path="/settings" element={<SettingsPage />} />
       </CustomRoutes>

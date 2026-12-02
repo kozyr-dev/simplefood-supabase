@@ -65,7 +65,7 @@ simplefood/                     one git repo (new), GitHub
     config.toml                 local stack, auth settings, hook, buckets
     migrations/                 the schema, RLS, functions, triggers (SQL)
     tests/                      pgTAP: RLS and RPC tests (`supabase test db`)
-    functions/admin-users/      Edge Function (Deno): block / unblock accounts
+    functions/admin-users/      Edge Function (Deno): block / unblock accounts, reset links
     seed.sql                    local dev data
   frontend/                     Next 16 site → Vercel project #1
   admin/                        react-admin (moved from api/admin) → Vercel project #2 (static)
@@ -84,7 +84,7 @@ simplefood/                     one git repo (new), GitHub
   - The handlers use the **secret key** and call `place_order` / `submit_contact`, which only `service_role` may execute.
   - They also send the emails (SMTP: Mailpit locally, Resend in production; S15).
 - **Next server components to Supabase** through `@supabase/ssr` (cookies). `proxy.ts` refreshes the session with `getClaims()`.
-- **Admin to Edge Function `admin-users`**, for blocking and unblocking accounts (needs the Auth admin API).
+- **Admin to Edge Function `admin-users`**, for blocking and unblocking accounts and emailing reset links (needs the Auth admin API).
 - **Supabase Auth's built-in mailer** (S15 addendum: team members' addresses only, 2 per hour), for signup confirmation, password reset and email change.
 
 **Regions:** Supabase `eu-west-1` (Ireland; the project was created there, and a region can't be changed afterwards) and Vercel functions in `dub1` (Dublin), next to the database.
@@ -856,7 +856,7 @@ These are the editor and admin rights of Nest decision D6, unchanged.
      - Grant `select` to `authenticated`: views start closed like tables, and the staff-only rows come from RLS.
      - The admin lists and edits through these.
      - **Phase 8 to verify:** a simple view stays auto-updatable for its plain columns (`category_ids` is read-only), so `update` through `admin_product` may work directly. Otherwise the lifecycle callback updates `product`.
-8. ~~**Optional: `audit_log`.**~~ **Moved to phase 8, step 6** (user, 2026-12-01).
+8. ~~**Optional: `audit_log`.**~~ **Moved to phase 8, step 8** (user, 2026-12-01).
 9. **Types:** `npm run db:types`. The new RPCs and the two views appear; check the arguments read well in TypeScript (e.g. `p_items: Json`).
 10. **pgTAP `supabase/tests/logic/`:**
     - **`010_grants` (`tests/rls`):**
@@ -1664,50 +1664,301 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
 
 ### 8. Admin (`admin/`)
 
-1. Add `ra-supabase-core` 4.x and `@supabase/supabase-js`. Then:
-   - **Providers:** replace `providers/{http,dataProvider,authProvider}.ts` with `supabaseDataProvider` and `supabaseAuthProvider`.
-   - **Roles:** `canAccess` reads the JWT's `user_role`, to hide UI only.
-   - **Login:** keep the custom `LoginPage`, and add the Turnstile widget: since phase 7, Auth requires a `captchaToken` on every password sign-in (`signInWithPassword({ …, options: { captchaToken } })`). Add the admin's Vercel domain to the widget's hostnames in phase 9.
-2. **Resources:**
-   - switch to the table and view names and to snake_case sources
-   - lifecycle callbacks (`withLifecycleCallbacks`) for the steps the data provider can't do:
-     - categories via `set_*_categories`
-     - reordering via `reorder_*`
-     - the excerpt on blog save
-     - order status as a plain `update`, made conditional:
-       - `.update({ status }).eq('id', id).eq('status', previousData.status)`; 0 rows → "the order changed, reload" (Nest's `ORDER_STATUS_CHANGED`)
-       - the trigger refuses bad moves with `INVALID_TRANSITION` and a readable `details`
-     - **Phase 4 functions:**
-       - `reorder_page_sections`, `reorder_menu_items` (per menu and group) and `reorder_product_categories`: `ORDER_MISMATCH` → "the list changed, reload"
-       - `set_product_categories` and `set_blog_post_categories`
-       - `set_user_role` (`FORBIDDEN`, `OWN_ACCOUNT`)
-     - **Views:** products and posts are read through `admin_product` / `admin_blog_post` (with `category_ids`). Check whether `ra-supabase-core` can also write through them; they're auto-updatable except `category_ids`, but only `select` is granted so far.
-3. **Media:** a browser resize and re-encode (canvas or `browser-image-compression`), then `storage.from('media').upload`, then the row insert. Deleting removes the object, then the row.
-4. **Users:** a list from `profiles`; role edits for admins; block and unblock through `supabase.functions.invoke('admin-users')`. The Edge Function checks the caller's `user_role = admin` before calling `auth.admin.updateUserById(id, { ban_duration })`: `'876000h'` to block (as the import), `'none'` to unblock.
-5. **Dashboard:** new orders and unhandled messages through `getList` counts.
-6. **Audit log** (moved from phase 4, step 8, by the user on 2026-12-01). It replaces Nest's D11 log lines: who changed what in the admin, and when.
-   - **Migration:**
-     - **`private.audit_log`:** id, `at` (default `now()`), `actor` (`auth.uid()`, `null` for `service_role`), `table_name`, `record_id`, `operation` (`insert`, `update`, `delete`), and for updates `changed_columns text[]` (names only).
+**Goal:** the react-admin app (react-admin 5.15, MUI 9) works against Supabase instead of the Nest API. It reads and writes the tables directly under RLS, calls the phase 4 functions, and uses one Edge Function for what needs the Auth admin API. The screens stay as they are; their data layer, sign-in and a few fields change.
+
+**Scope:** everything runs against the **local** stack. Deploying the admin (a static Vercel project) is phase 9.
+
+**Checked (2026-12-02):**
+- **`ra-supabase-core` 4.0.0** (published 2026-11-13). Context7 has no entry for it, so I read the published package (README, typings, `src/`):
+  - `supabaseDataProvider({ instanceUrl, supabaseClient })` takes the publishable key (`sb_publishable_…`) or a ready client. It's `@raphiniert/ra-data-postgrest` 2.6.0 with the session's token added.
+  - **Filters:** `field` is `eq` by default; `field@op` picks an operator (`title@ilike`, `created_at@gte`); `@or: { … }` groups them; `ilike` splits the value into words.
+  - **Updates** send only the changed fields (`PATCH …?id=eq.<id>`, `Prefer: return=representation`). `meta.columns` sets `select`. Lists ask for `count=exact`.
+  - **`supabaseAuthProvider(client, { getIdentity, getPermissions })`:**
+    - `login` passes its parameters to `signInWithPassword` as they are, so `{ email, password, options: { captchaToken } }` reaches Auth, though its type doesn't list `options`
+    - **`checkError` signs the user out on any 403**, where Nest's admin stayed signed in ("not for your role")
+    - **`logout` calls `signOut()`, scope `global`**: every device
+  - peers on `ra-core ^5.8.0`; the admin has 5.15.6, whose `withLifecycleCallbacks` offers `before…`/`after…` for every method plus `beforeSave`/`afterSave`/`afterRead`
+- **Supabase docs (Context7), Edge Functions:**
+  - `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEYS` and `SUPABASE_SECRET_KEYS` (JSON maps, key `default`) are in every function's env, locally and hosted
+  - `withSupabase({ auth: 'user' }, handler)` from `npm:@supabase/server` verifies the caller's JWT, answers CORS preflights, and gives `ctx.userClaims`, `ctx.supabase` (the caller, under RLS) and `ctx.supabaseAdmin` (the secret key). Keep `verify_jwt` on for `auth: 'user'`.
+  - npm: `@supabase/server` **1.9.2** (1.10.0 is a day old)
+- **The local stack (a throwaway user, deleted afterwards):**
+  - `resetPasswordForEmail` with the **secret key** needs no captcha, and the email goes out
+  - `auth.admin.updateUserById(id, { ban_duration: '876000h' })` sets `banned_until`; `'none'` clears it
+- **The Nest sources being ported:**
+  - the admin's own `providers/` and `resources/`
+  - `api/src/dashboard/services/dashboard.service.ts` (Kyiv's "today", the last 7 days, 5 latest orders)
+  - Nest's media delete: allowed while in use; the foreign keys set the links to `null`
+- **Not verified yet:**
+  - whether `supabase start` serves `supabase/functions/*` by itself (CLI 3.2.0, `[edge_runtime] enabled = true`); otherwise `npx supabase functions serve`
+  - whether the local gateway's `verify_jwt` accepts the stack's user tokens; if not, `verify_jwt = false` for this function only (`withSupabase` still verifies)
+
+**Concepts:**
+- **One map from screen to table.** Each react-admin resource keeps its name (so the URLs `#/products` stay) and maps to a **read source** (a table or an `admin_*` view with computed columns) and a **write table**. Computed columns (`category_ids`, `state`, `section_count`…) are dropped from every write.
+- **Field names become snake_case** (S5): `image_id`, `published_at`, `created_at`… A find-and-replace in `resources/*.tsx`, with the TypeScript types from `database.types.ts`.
+- **RLS is the guard; the UI only hides.** `canAccess` reads `user_role` from the JWT to hide menus and buttons; the database refuses the rest, whatever the browser sends.
+- **One error translator.** PostgREST answers `{ code, message, details }`; the phase 4 functions put their code in `message` (`ORDER_MISMATCH`, `FORBIDDEN`…). A wrapper turns these into react-admin `HttpError`s with English messages and, where a field is to blame, `errors: { field: message }`, which the form shows next to the input.
+
+1. **Dependencies and env** (`admin/package.json`, all pinned):
+   - add `@supabase/supabase-js` 2.119.0 (as the site and the root), `ra-supabase-core` 4.0.0 and `@marsidev/react-turnstile` 1.6.3 (as the site)
+   - the image resize is hand-written (step 6): no `browser-image-compression` (last release 2023)
+   - **`admin/.env.example`** (tracked) and `admin/.env.local` (ignored): `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_TURNSTILE_SITE_KEY` (the test key locally). All are public: Vite inlines `VITE_*` into the bundle, so no secret ever goes there.
+   - **`vite.config.ts`:** `base: '/'` (its own domain now, not `/admin/` on the API); remove the `/api` proxy.
+   - **Delete** `providers/http.ts` and its test when step 3 replaces it.
+2. **Migration `…_admin_views.sql`: read views and the dashboard.** All `with (security_invoker = on)`, `where (select public.is_staff())` (admins only where noted), `grant select … to authenticated`, plus `comment on view`:
+
+   | View | Columns beyond the table's | For |
+   |---|---|---|
+   | `admin_product`, `admin_blog_post` (phase 4) | `category_ids`; **`admin_blog_post` gains `state`** (`create or replace view`, new columns at the end) | lists, forms |
+   | `admin_page` | `state` (`draft` when `published_at` is null, `scheduled` when in the future, else `published`), `section_count` | pages list, the state filter |
+   | `admin_menu` | `item_count` | menus list |
+   | `admin_order` | `item_count` | orders list |
+   | `admin_contact_message` | `handled` (`handled_at is not null`) | messages list, the "handled" filter |
+   | `admin_user` (**admins only**: `has_role('admin')`) | `blocked` (`banned_until > now()`), `email_verified` (`email_confirmed_at is not null`) | accounts list |
+
+   - **`public.admin_dashboard() returns jsonb`:** `security invoker`, `stable`, `set search_path = ''`, `FORBIDDEN` (42501) unless `is_staff()`, execute for `authenticated` only. A port of Nest's `DashboardService`:
+     - `ordersByStatus` (all four statuses, 0 when none)
+     - `ordersToday`: since midnight in `Europe/Kyiv`, `created_at >= date_trunc('day', now() at time zone 'Europe/Kyiv') at time zone 'Europe/Kyiv'`
+     - `ordersLast7Days`, `unhandledMessages`
+     - `latestOrders`: 5, by `created_at desc, id desc`
+   - **pgTAP `supabase/tests/logic/120_admin_views.test.sql`:**
+     - every view as editor, admin, customer and anon: staff see rows, the others none; `admin_user` admins only
+     - `state` at the three boundaries (null, a minute ahead, a minute ago)
+     - the counts
+     - `admin_dashboard()`: an order at 23:30 Kyiv yesterday isn't "today"; `FORBIDDEN` for a customer
+     - `010_grants`: the views' privileges, the function's execute rights
+   - Then `db lint`, `npm run db:types`; CI checks both.
+3. **Client and sign-in** (`src/providers/`):
+   - **`supabase.ts`:** `createClient<Database>(VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY)` with the default browser storage. The admin has its own origin, so its session is separate from the site's.
+   - **`authProvider.ts`:** `supabaseAuthProvider(supabase, { getIdentity, getPermissions })`, then override four methods:
+     - **`login({ email, password, captchaToken })`:**
+       - `signInWithPassword({ email, password, options: { captchaToken } })`
+       - then `getClaims()`: if `user_role` isn't `editor` or `admin`, `signOut({ scope: 'local' })` and throw "This account has no access to the admin". Customers share the same Auth users.
+     - **`logout`:** `signOut({ scope: 'local' })`, this device only, as Nest's.
+     - **`checkError`:** reject (sign out) only on 401 or `AuthSessionMissingError`. A 403 or `42501` means "not for your role": stay signed in and show the error.
+     - **`canAccess`:** from `user_role`, with Nest's rules: `users` (and `audit-log`, step 8) for admins only; deleting `contact-messages` for admins only; everything else for staff.
+     - `getIdentity`: `{ id, fullName }` from `profiles` (one select); `getPermissions`: the `user_role` claim.
+   - **`Branding.tsx` `LoginPage`:**
+     - add the Turnstile widget (`VITE_TURNSTILE_SITE_KEY`); submit stays disabled until there's a token, and the widget is reset after each try
+     - show Auth's codes in English: `invalid_credentials`, `captcha_failed`, `user_banned`, `email_not_confirmed`
+   - **Role changes take effect at the next token refresh** (≤ 15 min, S9), as in Nest.
+4. **Data provider** (`src/providers/dataProvider.ts`): `withLifecycleCallbacks(supabaseDataProvider({ instanceUrl, supabaseClient }), callbacks)`, wrapped once more for the resource map and the errors.
+   - **The resource map** (`src/providers/resources.ts`, tested):
+
+     | Resource (URL) | Read | Write | Search (`q`) |
+     |---|---|---|---|
+     | `products` | `admin_product` | `product` | `title` |
+     | `product-categories` | `product_category` | same | `name` |
+     | `pages` | `admin_page` | `page` | `title`, `slug` |
+     | `page-sections` | `page_section` | same | — |
+     | `menus` | `admin_menu` | `menu` | — |
+     | `menu-items` | `menu_item` | same | — |
+     | `blog-posts` | `admin_blog_post` | `blog_post` | `title` |
+     | `blog-categories` | `blog_category` | same | `name` |
+     | `media` | `media` | same | `name` |
+     | `orders` | `admin_order` | `customer_order` (status only, step 5) | `name`, `phone`, `email`; `number` when `q` is a number |
+     | `contact-messages` | `admin_contact_message` | `contact_submission` | `name`, `email`, `message` |
+     | `users` | `admin_user` | none: `set_user_role` and the Edge Function | `name`, `email` |
+     | `settings` | `site_settings` (id 1) | same | — |
+     | `audit-log` | `admin_audit_log` (step 8) | none | — |
+
+   - **The wrapper:** reads go to "Read", writes to "Write"; it drops the computed columns and any `id` in the data from writes.
+     - **`q`** becomes `{ '@or': { 'title@ilike': q, … } }`.
+     - Strip `, ( ) * \` from `q` first: they're PostgREST filter syntax, and would break or widen the filter.
+   - **Filters** become operators in `beforeGetList`:
+     - orders `from` / `to` → `created_at@gte` / `created_at@lt`
+     - `handled` and `blocked` → `eq.true` / `eq.false`
+     - `categoryId` → a product id list from `product_to_category`, or a `category_ids@cs` filter on the view
+   - **Lifecycle callbacks** (the steps the provider can't do on its own):
+     - **products and blog posts:** `afterSave`: `rpc('set_product_categories' | 'set_blog_post_categories', { …, p_category_ids })` with the form's `category_ids`
+       - A failure here leaves the row saved without its categories: say so in the notification. There's no transaction across two calls.
+     - **blog posts:** `beforeSave`: `excerpt = toExcerpt(text)` (S13). Copy `scripts/import/lib/excerpt.ts` and its tests to `src/lib/excerpt.ts`: same input, same excerpt as the import.
+     - **page sections and menu items:** `beforeCreate`: `position` = the current count in the page, or in the menu and group (Nest did this server-side). The reorder buttons call `reorder_page_sections` / `reorder_menu_items`; `ORDER_MISMATCH` → "The list changed; reload".
+     - **contact messages:** `beforeUpdate`: `handled` → `handled_at` (`now()` as an ISO string, or `null`)
+     - **settings:** the one row, `id` 1 (`SETTINGS_ID`); the SEO share image is `seo_share_image_id`
+   - **Errors** (`src/providers/errors.ts`, tested). Every method's error becomes an `HttpError`:
+
+     | From | Message | `errors` |
+     |---|---|---|
+     | `23505`, unique (`UQ_*` names) | "Already used" | the constraint's column (`slug`, `key`) |
+     | `23514`, a table check | the check's sentence | the column, from the constraint name |
+     | `23514` from the section trigger (S12) | its `details` ("`"red" does not match …`") | `data.<field>` from the detail |
+     | `23503` (a missing category id) | "Category not found" | — |
+     | `42501` / 403 | "Your role can't do this" | — |
+     | `ORDER_MISMATCH`, `INVALID_TRANSITION`, `FORBIDDEN`, `OWN_ACCOUNT`, `NOT_FOUND` | `details` (the phase 3–4 sentence) | — |
+     | anything else | the message, as today | — |
+
+5. **The screens** (`src/resources/*.tsx`): sources to snake_case, plus:
+   - **Orders:**
+     - `nextStatuses` comes from `src/lib/orders.ts`, the same table as the database trigger (`new` → `processing`/`declined`, `processing` → `completed`/`declined`), with a test. The trigger stays the authority.
+     - **Changing the status** (`adminActions.changeOrderStatus`): `supabase.from('customer_order').update({ status }).eq('id', id).eq('status', previous).select('id')`.
+       - 0 rows → "The order changed meanwhile; reload" (Nest's `ORDER_STATUS_CHANGED`)
+       - `INVALID_TRANSITION` → its sentence
+     - The items: `order_item` by `order_id`, ordered by `position` (`ReferenceManyField`, or `meta.columns` with an embed); `legacy_dishes_text` as before.
+   - **Pages:** `state` from the view; the section list uses `getManyReference('page-sections', { target: 'page_id' })`.
+     - **Drop Nest's server-side `references` box** ("Linked records"): the section forms' own inputs already show the products, categories and images they point at.
+   - **Users** (admins only):
+     - list from `admin_user`
+     - **role:** `rpc('set_user_role', { p_user_id, p_role })`; the save button calls it, not `update`
+     - **block / unblock / "email a password-reset link":** buttons calling the Edge Function (step 7)
+     - the note under the form stays ("…up to 15 minutes")
+   - **Dashboard:** one `rpc('admin_dashboard')`; the links to filtered lists stay.
+   - **Media and the pickers:** step 6.
+   - **Settings:** `getOne('settings', { id: 1 })` and `update`.
+6. **Media** (`src/components/media.tsx`, `src/lib/image.ts`):
+   - **Thumbnails:** `storageUrl(path)`: `${VITE_SUPABASE_URL}/storage/v1/object/public/media/<path>`, each segment encoded, as the site's helper. They're full images (no transforms on Free, S10), so use `loading="lazy"` and CSS sizes.
+   - **Upload,** in this order:
+     1. **Resize and re-encode in the browser** (`src/lib/image.ts`, hand-written):
+        - `createImageBitmap(file, { imageOrientation: 'from-image' })`, so phone photos stand upright
+        - scale to at most 2560 px on the long side, draw on a canvas
+        - `toBlob` in the same type: JPEG 0.85, PNG, WebP 0.85
+        - re-encoding drops EXIF (location and camera data)
+        - refuse anything that isn't JPEG, PNG or WebP before reading it (S10: no SVG)
+        - the pure part (target size from width, height and the limit) has a Vitest test
+     2. `id = crypto.randomUUID()`, `path = <id>.<ext>` (phase 5's convention; `jpg`, `png`, `webp`).
+     3. `supabase.storage.from('media').upload(path, blob, { contentType, cacheControl: '31536000', upsert: false })`.
+     4. Insert the row: `{ id, path, name: <the original file name>, mime, size: blob.size, width, height, alt, folder }`.
+        - If the insert fails, remove the object, so no file is left without a row.
+   - **Delete:** remove the object, then the row (S10). As in Nest, images still in use are allowed to go: the foreign keys set the links to `null`, and HTML or section data pointing at them shows a broken image.
+   - **Edits:** `alt` and `folder` only (`WRITABLE.media`, as today).
+7. **Edge Function `supabase/functions/admin-users/`** (`npx supabase functions new admin-users`, then `index.ts` and `deno.json`):
+   - **The handler:** `withSupabase({ auth: 'user' }, handler)` from `npm:@supabase/server@1.9.2`. Body: `{ action: 'block' | 'unblock' | 'send-reset', userId }`. Steps:
+     1. A **fresh** admin check: `ctx.supabase.from('profiles').select('role').eq('id', ctx.userClaims.id)` must be `admin`. Don't trust the JWT's `user_role` alone: it may be up to 15 minutes old, as `set_user_role` does (phase 3). Otherwise 403 `FORBIDDEN`.
+     2. Not your own account → 400 `OWN_ACCOUNT`.
+     3. **`block` of an admin:** refuse if they're the last active admin (another admin with `banned_until` null or past must exist) → 400 `LAST_ADMIN`. Read through `ctx.supabaseAdmin`, inside one function call.
+     4. The action, with `ctx.supabaseAdmin`:
+        - `block`: `auth.admin.updateUserById(userId, { ban_duration: '876000h' })`
+        - `unblock`: `ban_duration: 'none'`
+        - `send-reset`: `auth.resetPasswordForEmail(email)` (the secret key skips the captcha; checked). The email comes from `profiles`.
+     5. 204. Errors use `{ error: { code, message } }`, without personal data.
+   - **Logging:** one line per action: the action, the actor's id and the target's id, never emails.
+   - **`config.toml`:** `[functions.admin-users]`, `verify_jwt = true` (the default; see "Not verified yet").
+   - **Admin side:** `supabase.functions.invoke('admin-users', { body })`. supabase-js sends the session's token; map the error codes as step 4.
+   - **Tests:** there's no Deno locally, so test over HTTP: **`scripts/functions-smoke.mjs`** (`npm run functions:smoke`, like the other smoke scripts, against the running stack):
+     - as a customer, and as an editor → 403
+     - as the seeded admin: block a throwaway user (sign-in then fails with `user_banned`), unblock (sign-in works), send a reset (the email is in Mailpit)
+     - own account → `OWN_ACCOUNT`; the only admin blocked by another admin → `LAST_ADMIN` (make a second admin for the test, then delete it)
+     - no token → 401
+     - a browser preflight (`OPTIONS`) gets the CORS headers
+8. **Audit log** (moved from phase 4, step 8, by the user on 2026-12-01). It replaces Nest's D11 log lines: who changed what in the admin, and when.
+   - **Migration (`…_audit_log.sql`):**
+     - **`public.audit_log`:** id, `at` (default `now()`), `actor` (`auth.uid()`, `null` for `service_role` and Auth's own updates), `table_name`, `record_id`, `operation` (`insert`, `update`, `delete`), and for updates `changed_columns text[]` (names only).
      - **Never the row's values,** so no emails, phones or messages end up in it.
+     - **In `public`, not `private`** (a change from the earlier text): RLS on, one `select` policy for `has_role('admin')`, `grant select … to authenticated`, and no insert, update or delete grants. That gives "admins read, nobody writes" without granting `usage` on `private` to `authenticated`.
    - **One trigger function** `private.write_audit_log()`:
      - `after insert or update or delete … for each row` on the admin-written tables: content, menus, settings, media, profiles (roles), `customer_order` (status) and `contact_submission`
      - for updates, `changed_columns` = the keys whose values differ between `to_jsonb(old)` and `to_jsonb(new)`, without `updated_at`
      - it runs as `security definer` in `private`, so the writers need no rights on the log
-   - **Reading:** a view `public.admin_audit_log` (`security_invoker`) that only admins can see.
-     - Its rows come from a `select` policy on `private.audit_log` for `has_role('admin')`; grant `usage` on `private` and `select` on the table to `authenticated`.
-     - It's read-only: nobody writes to the log but the trigger.
-   - **Retention:** delete entries older than 90 days. Do it in the keep-alive route (phase 7) or a scheduled job; keep it out of the trigger, which runs on every write.
-   - **Admin screen:** a read-only list (time, actor name from `profiles`, table, record, operation and changed columns) with filters by table and actor.
+   - **Known gap:** a block or unblock reaches `profiles` through Auth's sync trigger, so its entry has `actor` `null`. The Edge Function's log line names the admin.
+   - **Reading:** the admin reads `audit_log` directly (`audit-log` resource), joined to `profiles` for the actor's name (`meta.columns` with an embed, or a view `admin_audit_log` with `security_invoker`).
+   - **Retention:** delete entries older than 90 days.
+     - A function `private.prune_audit_log()`, executable by `service_role` only, called from the keep-alive route (`adminClient().rpc(…)`).
+     - Not in the trigger, which runs on every write.
+   - **Admin screen:** a read-only list (time, actor name, table, record, operation, changed columns), with filters by table and actor.
    - **pgTAP:**
      - each operation on each audited table writes exactly one entry, with the right actor and changed columns
      - no values stored
      - customers and editors read nothing; an admin reads all
      - nobody can insert, update or delete entries directly
-7. **Done when:**
-   - Vitest is green for `money`, `sections` and the new callbacks
-   - as an editor: edit a product image, reorder menu items, edit a page section, and see the result on the site
-   - as an editor, the users screen is hidden and the API refuses it
-   - as an admin, those edits appear in the audit log with the editor as the actor
+9. **Security headers for the static deploy** (`admin/vercel.json`, used in phase 9; Nest served its default CSP):
+   - **CSP:**
+     - `default-src 'self'`
+     - `connect-src 'self' <supabase URL>` (REST, Auth, Storage and the function)
+     - `img-src 'self' data: blob: <supabase URL>` (thumbnails; `blob:` for the upload preview)
+     - `script-src 'self' https://challenges.cloudflare.com` and `frame-src https://challenges.cloudflare.com` (Turnstile)
+     - `style-src 'self' 'unsafe-inline'` (MUI's emotion)
+     - `frame-ancestors 'none'`, `base-uri 'self'`, `form-action 'self'`
+   - **Also:** `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`.
+   - **Locally:** `vite preview` doesn't apply `vercel.json`. Phase 9 checks the headers on the Vercel URL.
+10. **Tests:**
+    - **Vitest:**
+      - the resource map and the write stripping
+      - `q` → `@or` (and the stripped characters)
+      - the filter mapping
+      - the error translator (each row of step 4's table)
+      - the auth overrides: captcha passed through, a customer refused and signed out, a 403 doesn't sign out, `logout` scope
+      - `nextStatuses`
+      - the image size maths
+      - `toExcerpt` (the ported tests)
+      - the media upload order (mocked: object then row, object removed when the row fails)
+      - Keep `money` and `sections`.
+    - **`npm run functions:smoke`** (step 7).
+    - **The browser smoke** (`admin/scripts/smoke.mjs`, puppeteer-core with the installed Chrome) updated:
+      - `ADMIN_URL=http://localhost:5173/`, a seeded admin and editor
+      - the Turnstile test key passes by itself
+      - it still changes data, so run it only on the local stack, then `npm run db:reset` or re-run the phase 6 import
+      - its steps cover the "Done when" list
+    - **CI's `admin` job** stays format, typecheck, lint and Vitest. Functions and the browser smoke need the running stack, as the other smoke scripts.
+11. **Update the plan:** tick phase 8 and record the deviations and anything found (e.g. the gateway's `verify_jwt` result, and whether `supabase start` served the function).
+12. **Done when:**
+    - Vitest, typecheck, lint and format are green; `db:test` (with `120_admin_views` and the audit log), `db lint` and the types check too
+    - `functions:smoke` passes, and the updated browser smoke passes against the local stack
+    - **as an editor:**
+      - edit a product's price, image and categories; reorder menu items; edit a page section (including bad section data, shown next to its field)
+      - change an order's status (and get "changed meanwhile" from a second tab)
+      - see each change on the site
+      - the users and audit-log screens are hidden; calling `set_user_role` or the function directly is refused (an editor can read profiles: access matrix)
+    - **as an admin:** change a role, block and unblock an account (its sign-in on the site fails, then works), email a reset link, and see the editor's changes in the audit log with the editor as the actor
+    - **upload a phone photo:** it's ≤ 2560 px, upright, without EXIF, and shows on the site
+    - a customer account can't sign in to the admin
+
+- ✅ **Done (2026-12-02)**, implemented by Claude at the user's request.
+  - **Database:**
+    - `20261202110000_admin_views.sql`: `admin_page`, `admin_menu`, `admin_order`, `admin_contact_message`, `admin_user` (admins only), `admin_blog_post` + `state`; `public.admin_dashboard()` (Kyiv's day); the homepage guard (`HOME_PAGE`)
+    - `20261202110100_audit_log.sql`: `public.audit_log` (RLS: admins read, nobody writes), the trigger `private.write_audit_log()`, `admin_audit_log`, `prune_audit_log()` (service_role)
+    - pgTAP: `120_admin_views` (27), `130_audit_log` (20), `010_grants` 94 → 114, `001_schema` (the new table); **461 in all**
+  - **Edge Function** `supabase/functions/admin-users/` (`withSupabase({ auth: 'user' })` from `@supabase/server` 1.9.2): `block`, `unblock`, `send-reset`; `[functions.admin-users]` in `config.toml`.
+  - **Admin** (`admin/`):
+    - `ra-supabase-core` 4.0.0, `@supabase/supabase-js` 2.119.0, `@marsidev/react-turnstile` 1.6.3
+    - `providers/`: `supabase.ts`, `authProvider.ts` (the four overrides), `resources.ts` (the map, search, filters), `dataProvider.ts` (mapped provider + lifecycle callbacks), `errors.ts`, `actions.ts`; `http.ts` deleted
+    - `lib/`: `excerpt.ts` (copy of the import's), `image.ts` (resize/re-encode), `orders.ts` (next statuses), `storage.ts`
+    - every screen on snake_case; the login page with Turnstile; users (role via `set_user_role`; block, unblock and reset via the function); an audit-log screen; the dashboard from `admin_dashboard()`
+    - `vite.config.ts` (`base: '/'`, no proxy, fixed test env), `.env.example`, `vercel.json` (CSP and headers)
+  - **Site:** the keep-alive route also calls `prune_audit_log()` (with a test).
+  - **Tests and scripts:**
+    - Vitest **94** (the providers, the resource map, errors, auth overrides, image maths, excerpt, next statuses, sections)
+    - `npm run functions:smoke` (8 checks)
+    - `admin/scripts/smoke.mjs` rewritten for Supabase: 20 browser steps, puppeteer-core with the installed Chrome
+  - **Verification:**
+    - admin: format, typecheck, lint, Vitest and `vite build` clean
+    - site: lint, typecheck, Jest 199 passed
+    - `db reset` (all migrations from scratch), `db:test` 461/461, `db lint` clean, types regenerated
+    - smoke: `auth` 17/17, `rls` 18/18, `logic` 10/10, `functions` 8/8 (on the seed); `site` 22/22 (imported data, `next dev`)
+    - **the admin browser smoke, 20/20, no console errors, no unexpected HTTP errors** (imported data):
+      - a customer is refused; the admin signs in and stays signed in after a reload
+      - a 3000×1500 upload is stored at 2560×1280, no EXIF, a year's cache
+      - product price, image and categories, seen through PostgREST as the site reads them
+      - a check error under its field
+      - homepage section order, a section's title, a new promo section last; the header menu order
+      - an order to processing; "changed meanwhile" when another tab moved it
+      - a message handled; the settings
+      - block (the account's sign-in then fails with `user_banned`) and unblock
+      - the audit log names the admin for products, orders and settings
+      - an editor sees neither accounts nor the audit log
+    - afterwards: the local stack was re-imported (all import checks passed) and Storage has no orphaned files
+  - **Deviations:**
+    - **No `LAST_ADMIN` check in the function.** With the fresh admin check and "never your own account", an active admin always remains (the caller), as phase 3 found for `set_user_role`. The one gap is two admins blocking each other at the same instant: Auth's ban API has no lock (recovery: unban in Studio). Recorded in the function's header.
+    - **Section-data errors aren't put under a field:** the trigger's detail lists the problems without their path. The form shows them as one notification.
+    - **`state` is a `case` in the two views,** not a `private` function: a function would have been callable by `authenticated` (caught by `005_auth`).
+    - **The homepage guard is new in the database** (Nest's service rule; the admin writes tables directly now).
+    - **After a write, a record with computed columns is read back from its view** (one extra GET), so `handled`, `state`, `category_ids`… are right on screen.
+    - **An order's account:** admins see the name (a link to the account); editors see "Registered account" (they can't read `admin_user`).
+    - **Thumbnails are the full images** (lazy-loaded), as planned.
+    - **The audit log has entries with no actor** for the import's inserts (it inserts as `postgres`), as well as for bans; they age out after 90 days.
+  - **Found while testing:**
+    - **Saving a section wiped its data.** The type select is `disabled`, react-hook-form leaves disabled fields out of the submitted values, and without a type the clean-up kept no field (`PATCH {"data":{}}`).
+      - Fixed: `toSave` takes the type from the stored record, and `sectionDataToSave` refuses an unknown type, with a test.
+      - The form code predates phase 8, so the Nest-era admin may have had it too (not checked against the original).
+    - **The dashboard's latest orders were `<a>` rows inside `<tbody>`** (invalid HTML; React logged it). The rows now navigate on click; the number is the link.
+    - `supabase start` serves new functions only after `db:stop && db:start`, and the local gateway's `verify_jwt` accepts the users' tokens (both "Not verified yet" items above).
+    - The admin smoke needed its own test data: it places two orders and a message through the RPCs (with the local secret key) instead of using up the imported ones.
+  - **Left for the user:**
+    - a look at the admin in a browser (`cd admin && npm run dev`, http://localhost:5173/, `admin@example.com` / `password123` or your own account)
+    - **upload a real phone photo** (portrait, with GPS in its EXIF): it should be upright and carry no location; the automated test used a generated image without EXIF
+  - **Carried over to phase 9:**
+    - `supabase functions deploy admin-users`
+    - the admin's Vercel project (root `admin/`, static), `VITE_*` env, its domain in the Turnstile widget's hostnames
+    - check the CSP headers from `vercel.json` on the Vercel URL (`vite preview` doesn't apply them)
 
 ### 9. Deploy (new domain, no cutover: S17)
 

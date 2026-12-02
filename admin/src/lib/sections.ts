@@ -99,6 +99,10 @@ export function sectionDataToSave(
   type: SectionType,
   data: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
+  // Never "tidy" a section of unknown type into an empty one.
+  if (!SECTION_FIELDS[type]) {
+    throw new Error(`Unknown section type "${String(type)}": not saved`);
+  }
   const fields = new Set(SECTION_FIELDS[type]);
   if (type === 'products') {
     if (data?.source !== 'category') fields.delete('categoryId');

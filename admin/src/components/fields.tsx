@@ -48,7 +48,7 @@ const toDate = (value: string) =>
 export function PublishedAtInput() {
   return (
     <DateTimeInput
-      source="publishedAt"
+      source="published_at"
       label="Published at"
       parse={toDate}
       helperText="Empty: a draft. A future time: published then."

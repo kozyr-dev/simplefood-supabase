@@ -57,4 +57,10 @@ describe('sectionDataToSave', () => {
       [...SECTION_TYPES].sort(),
     );
   });
+
+  it('refuses an unknown type instead of saving the section empty', () => {
+    expect(() => sectionDataToSave(undefined as never, { title: 'x' })).toThrow(
+      'Unknown section type',
+    );
+  });
 });

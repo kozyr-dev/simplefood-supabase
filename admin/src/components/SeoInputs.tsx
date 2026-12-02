@@ -10,12 +10,12 @@ export function SeoInputs() {
         Search engines and link previews
       </Typography>
       <TextInput
-        source="seo.title"
+        source="seo_title"
         label="SEO title"
         helperText="Empty: the site default"
       />
-      <TextInput source="seo.description" label="SEO description" multiline />
-      <MediaInput source="seo.shareImageId" label="Share image" />
+      <TextInput source="seo_description" label="SEO description" multiline />
+      <MediaInput source="seo_share_image_id" label="Share image" />
     </>
   );
 }

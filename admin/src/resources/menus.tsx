@@ -28,7 +28,7 @@ import {
 } from 'react-admin';
 import { Link } from 'react-router-dom';
 import { move } from '../components/OrderedIdsInput';
-import { adminActions } from '../providers/dataProvider';
+import { adminActions } from '../providers/actions';
 
 const GROUPS = [
   { id: 'main', name: 'Main' },
@@ -36,10 +36,10 @@ const GROUPS = [
 ];
 
 interface MenuItemRecord extends RaRecord {
-  menuId: string;
+  menu_id: string;
   title: string;
   link: string;
-  group: 'main' | 'list';
+  item_group: 'main' | 'list';
   position: number;
 }
 
@@ -56,9 +56,9 @@ function MenuGroup({
   const { data: items = [], refetch } = useGetManyReference<MenuItemRecord>(
     'menu-items',
     {
-      target: 'menuId',
+      target: 'menu_id',
       id: menu?.id,
-      filter: { group },
+      filter: { item_group: group },
       pagination: { page: 1, perPage: 100 },
       sort: { field: 'position', order: 'ASC' },
     },
@@ -143,7 +143,7 @@ function MenuGroup({
       <CreateButton
         resource="menu-items"
         label="Add item"
-        state={{ record: { menuId: menu.id, group } }}
+        state={{ record: { menu_id: menu.id, item_group: group } }}
       />
     </Box>
   );
@@ -160,7 +160,7 @@ export const menus: ResourceProps = {
     >
       <Datagrid rowClick="show" bulkActionButtons={false}>
         <TextField source="key" label="Menu" sortable={false} />
-        <NumberField source="itemCount" label="Items" sortable={false} />
+        <NumberField source="item_count" label="Items" sortable={false} />
       </Datagrid>
     </List>
   ),
@@ -180,7 +180,7 @@ const backToMenu = (
   _resource?: string,
   _id?: unknown,
   data?: Partial<RaRecord>,
-) => (data?.menuId ? `menus/${String(data.menuId)}/show` : 'menus');
+) => (data?.menu_id ? `menus/${String(data.menu_id)}/show` : 'menus');
 
 const ItemFields = () => (
   <>
@@ -191,7 +191,7 @@ const ItemFields = () => (
       helperText="/simple-menu, #contacts or https://…"
     />
     <TextInput
-      source="className"
+      source="class_name"
       label="CSS class"
       helperText="Optional, e.g. an icon class"
     />
@@ -204,7 +204,12 @@ export const menuItems: ResourceProps = {
     <Edit mutationMode="pessimistic" redirect={backToMenu}>
       <SimpleForm>
         <ItemFields />
-        <SelectInput source="group" choices={GROUPS} validate={required()} />
+        <SelectInput
+          source="item_group"
+          label="Group"
+          choices={GROUPS}
+          validate={required()}
+        />
       </SimpleForm>
     </Edit>
   ),
@@ -212,7 +217,12 @@ export const menuItems: ResourceProps = {
     <Create redirect={backToMenu}>
       <SimpleForm>
         <ItemFields />
-        <SelectInput source="group" choices={GROUPS} defaultValue="main" />
+        <SelectInput
+          source="item_group"
+          label="Group"
+          choices={GROUPS}
+          defaultValue="main"
+        />
       </SimpleForm>
     </Create>
   ),

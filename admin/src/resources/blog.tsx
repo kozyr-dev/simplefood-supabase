@@ -37,8 +37,8 @@ const PostForm = () => (
     <TextInput source="title" validate={required()} />
     <TextInput source="slug" validate={required()} helperText={SLUG_HELP} />
     <PublishedAtInput />
-    <MediaInput source="imageId" label="Image" />
-    <ReferenceArrayInput source="categoryIds" reference="blog-categories">
+    <MediaInput source="image_id" label="Image" />
+    <ReferenceArrayInput source="category_ids" reference="blog-categories">
       <AutocompleteArrayInput optionText="name" label="Categories" />
     </ReferenceArrayInput>
     <TextInput
@@ -59,7 +59,7 @@ export const blogPosts: ResourceProps = {
   options: { label: 'Blog posts' },
   list: () => (
     <List
-      sort={{ field: 'createdAt', order: 'DESC' }}
+      sort={{ field: 'created_at', order: 'DESC' }}
       filters={[
         <SearchInput key="q" source="q" alwaysOn />,
         <SelectInput key="s" source="state" choices={PUBLISH_STATES} />,
@@ -73,9 +73,9 @@ export const blogPosts: ResourceProps = {
       <Datagrid rowClick="edit" bulkActionButtons={false}>
         <TextField source="title" />
         <PublishStateField label="State" sortable={false} />
-        <DateField source="publishedAt" showTime />
+        <DateField source="published_at" showTime />
         <ReferenceArrayField
-          source="categoryIds"
+          source="category_ids"
           reference="blog-categories"
           label="Categories"
           sortable={false}

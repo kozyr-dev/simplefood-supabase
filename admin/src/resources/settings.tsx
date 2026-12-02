@@ -16,19 +16,19 @@ export function SettingsPage() {
       >
         <SimpleForm>
           <TextInput
-            source="siteName"
+            source="site_name"
             label="Site name"
             validate={required()}
           />
           <TextInput source="phone" />
           <TextInput source="address" multiline fullWidth />
           <TextInput
-            source="workingHours"
+            source="working_hours"
             label="Working hours"
             helperText="e.g. Mon–Sun 10:00–22:00"
           />
           <TextInput
-            source="takingOrdersHours"
+            source="taking_orders_hours"
             label="Taking orders"
             helperText="e.g. until 21:30"
           />

@@ -1,71 +1,113 @@
 /*
- * A browser smoke test of the admin app, with the Chrome installed on this
- * machine (puppeteer-core downloads nothing).
+ * A browser smoke test of the admin app against the local Supabase stack,
+ * with the Chrome installed on this machine (puppeteer-core downloads
+ * nothing). The site's view of the data is checked through PostgREST, as
+ * the site reads it (anonymous, the publishable key).
  *
- * IT CHANGES DATA: a product price, a page's section order, a menu's order,
- * an order's status, a message, the settings, and it uploads an image. Run
- * it only against a throwaway copy of the database (README, "The admin app").
+ * IT CHANGES DATA: a product price and image, the homepage's section order
+ * and a new section, the header menu's order, two orders' status, a
+ * message, the settings, an account's block (undone), and it uploads
+ * images. Run it only against the local stack, then `npm run db:reset` or
+ * re-run the phase 6 import.
  *
- *   ADMIN_URL=http://localhost:1341/admin/ ADMIN_EMAIL=… ADMIN_PASSWORD=… \
- *     SMOKE_THROWAWAY_DATABASE=yes npm run smoke
+ *   npm run dev   # http://localhost:5173/, in another terminal
+ *   SMOKE_THROWAWAY_DATABASE=yes npm run smoke
  *
- * Exits 1 on the first failed step, or when the page logged an error or
- * broke the Content Security Policy.
+ * The seeded accounts (supabase/seed.sql) sign in: admin@, editor@,
+ * customer-a@ and customer-b@example.com, password123. The Turnstile test
+ * key (VITE_TURNSTILE_SITE_KEY) passes by itself.
+ *
+ * Exits 1 on the first failed step, or when the page logged an error.
  */
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createClient } from '@supabase/supabase-js';
 import puppeteer from 'puppeteer-core';
 
 const {
-  ADMIN_URL = 'http://localhost:1341/admin/',
-  ADMIN_EMAIL,
-  ADMIN_PASSWORD,
+  ADMIN_URL = 'http://localhost:5173/',
+  SUPABASE_URL = 'http://127.0.0.1:54321',
+  ADMIN_EMAIL = 'admin@example.com',
+  EDITOR_EMAIL = 'editor@example.com',
+  CUSTOMER_EMAIL = 'customer-a@example.com',
+  TARGET_EMAIL = 'customer-b@example.com',
+  PASSWORD = 'password123',
   CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   SMOKE_THROWAWAY_DATABASE,
   SCREENSHOTS,
 } = process.env;
 
-if (SMOKE_THROWAWAY_DATABASE !== 'yes' || !ADMIN_EMAIL || !ADMIN_PASSWORD) {
+if (SMOKE_THROWAWAY_DATABASE !== 'yes') {
   console.error(
-    'Set ADMIN_EMAIL, ADMIN_PASSWORD and SMOKE_THROWAWAY_DATABASE=yes (it writes data).',
+    'Set SMOKE_THROWAWAY_DATABASE=yes: it writes data (local stack only).',
   );
   process.exit(2);
 }
+if (!/^http:\/\/(127\.0\.0\.1|localhost):/.test(SUPABASE_URL)) {
+  console.error('The local stack only.');
+  process.exit(2);
+}
 
-const API = new URL('/api', ADMIN_URL).href;
+/** The publishable key, from the running stack. */
+/** The local stack's keys (the secret one only places this run's test orders). */
+const { PUBLISHABLE_KEY, SECRET_KEY } = JSON.parse(
+  execFileSync('npx', ['supabase', 'status', '-o', 'json'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    cwd: new URL('../..', import.meta.url),
+  }),
+);
+const options = { auth: { persistSession: false, autoRefreshToken: false } };
+/** What a visitor of the site reads. */
+const visitor = createClient(SUPABASE_URL, PUBLISHABLE_KEY, options);
+/** The admin, from Node: to change an order "in another tab". */
+const adminApi = createClient(SUPABASE_URL, PUBLISHABLE_KEY, options);
+await adminApi.auth.signInWithPassword({
+  email: ADMIN_EMAIL,
+  password: PASSWORD,
+  options: { captchaToken: 'XXXX.DUMMY.TOKEN.XXXX' },
+});
+
 /** Makes every value this run types new, so each form really changes. */
 const RUN = String(Date.now()).slice(-6);
 const problems = [];
 /** 4xx answers steps expect (`method path status`, matched); anything else is a problem. */
 const expected = [];
 const unexpected = [];
+
 const browser = await puppeteer.launch({
   executablePath: CHROME_PATH,
   headless: true,
 });
 const page = await browser.newPage();
 await page.setViewport({ width: 1400, height: 1000 });
-page.on('console', (m) => {
-  // Failed requests are judged by their responses (below), not this line.
-  if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) {
-    problems.push(`console: ${m.text().slice(0, 300)}`);
-  }
-});
-page.on('response', (res) => {
-  if (res.status() < 400) return;
-  const key = `${res.request().method()} ${new URL(res.url()).pathname} ${res.status()}`;
-  if (res.status() >= 500 || !expected.some((pattern) => pattern.test(key))) {
-    unexpected.push(key);
-  }
-});
-// Signed out (first load, after logout): the app asks for a session first.
-expected.push(/^POST \/api\/admin\/auth\/refresh 401$/);
-page.on('pageerror', (e) =>
-  problems.push(`page error: ${e.message.slice(0, 300)}`),
-);
-await page.evaluateOnNewDocument(() =>
-  document.addEventListener('securitypolicyviolation', (e) =>
-    console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`),
-  ),
-);
+function watch(target) {
+  target.on('console', (m) => {
+    // Failed requests are judged by their responses (below), not this line.
+    // react-admin logs a failed save as "HttpError: …": steps that expect
+    // one register its response (`expected`), which is what's judged.
+    if (
+      m.type() === 'error' &&
+      !m.text().startsWith('Failed to load resource') &&
+      !m.text().startsWith('HttpError:')
+    ) {
+      problems.push(`console: ${m.text().slice(0, 300)}`);
+    }
+  });
+  target.on('response', (res) => {
+    if (res.status() < 400) return;
+    const key = `${res.request().method()} ${new URL(res.url()).pathname} ${res.status()}`;
+    if (res.status() >= 500 || !expected.some((pattern) => pattern.test(key))) {
+      unexpected.push(key);
+    }
+  });
+  target.on('pageerror', (e) =>
+    problems.push(`page error: ${e.message.slice(0, 300)}`),
+  );
+}
+watch(page);
 
 let step = 0;
 async function check(name, run) {
@@ -84,19 +126,19 @@ async function check(name, run) {
   }
 }
 
-const text = () => page.evaluate(() => document.body.innerText);
+const text = (target = page) => target.evaluate(() => document.body.innerText);
 const go = (hash) =>
   page.goto(`${ADMIN_URL}#${hash}`, { waitUntil: 'domcontentloaded' });
 /** Text on the page, in any case (innerText follows CSS: buttons are upper-case). */
-const waitForText = (needle, timeout = 10_000) =>
-  page.waitForFunction(
+const waitForText = (needle, timeout = 10_000, target = page) =>
+  target.waitForFunction(
     (n) => document.body.innerText.toLowerCase().includes(n.toLowerCase()),
     { timeout },
     needle,
   );
 /** Clicks the first button or link whose text or aria-label is `label`. */
-async function click(label) {
-  const handle = await page.waitForFunction(
+async function click(label, target = page) {
+  const handle = await target.waitForFunction(
     (l) =>
       [
         ...document.querySelectorAll(
@@ -105,7 +147,6 @@ async function click(label) {
       ].find(
         (el) =>
           !el.disabled &&
-          // innerText follows CSS: MUI buttons read "SAVE" for "Save".
           (el.getAttribute('aria-label') === l ||
             el.innerText?.trim().toLowerCase() === l.toLowerCase()),
       ),
@@ -114,46 +155,41 @@ async function click(label) {
   );
   await handle.asElement().click();
 }
-async function fill(selector, value) {
-  await page.waitForSelector(selector);
-  await page.focus(selector);
+async function fill(selector, value, target = page) {
+  await target.waitForSelector(selector);
+  await target.focus(selector);
   // Select what is there, so typing replaces it.
-  await page.$eval(selector, (el) => el.select());
-  await page.keyboard.press('Backspace');
-  await page.type(selector, value);
+  await target.$eval(selector, (el) => el.select());
+  await target.keyboard.press('Backspace');
+  await target.type(selector, value);
 }
-/** The public API, as the site reads it. */
-const site = async (path) => (await (await fetch(`${API}${path}`)).json()).data;
 
-await check('signs in', async () => {
-  await page.goto(ADMIN_URL, { waitUntil: 'domcontentloaded' });
-  await fill('input[name="email"]', ADMIN_EMAIL);
-  await fill('input[name="password"]', ADMIN_PASSWORD);
-  await page.click('button[type="submit"]');
-  await waitForText('Latest orders');
-});
+/** Signs in on `target`: email, password, the Turnstile test widget, submit. */
+async function signIn(target, email) {
+  await target.goto(ADMIN_URL, { waitUntil: 'domcontentloaded' });
+  await fill('input[name="email"]', email, target);
+  await fill('input[name="password"]', PASSWORD, target);
+  // The submit button is enabled once Turnstile has passed.
+  await target.waitForSelector('button[type="submit"]:not([disabled])', {
+    timeout: 20_000,
+  });
+  await target.click('button[type="submit"]');
+}
 
-await check('the dashboard counts orders and messages', async () => {
-  const body = await text();
-  for (const tile of ['New orders', 'Orders today', 'New messages']) {
-    if (!body.includes(tile)) throw new Error(`no "${tile}" tile`);
-  }
-});
-
-await check('stays signed in after a reload (refresh cookie)', async () => {
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await waitForText('Latest orders');
-});
+/** One PostgREST answer as a visitor sees it, or throws. */
+async function siteRows(query) {
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return data;
+}
+const homeSections = async () =>
+  (await siteRows(visitor.rpc('get_page', { p_slug: 'home' }))).sections;
 
 /** A list's first row, clicked on its first cell (the middle may be a link). */
 const FIRST_ROW = 'table tbody tr td:first-child';
-/**
- * Waits for a list's rows by one of its own columns: the page before it may
- * still show a table (the image library, an order's items) for a moment.
- */
+/** Waits for a list's rows by one of its own columns. */
 const listRows = (column) =>
   page.waitForSelector(`table tbody tr td.column-${column}`);
-
 /** The id at the end of the current URL (`#/products/<id>`). */
 const currentId = () => page.evaluate(() => location.hash.split('/')[2]);
 /** Opens the first row of a list whose text includes `needle`. */
@@ -174,31 +210,85 @@ async function save() {
   await page.waitForSelector('[role="dialog"]', { hidden: true });
   await page.click('button[type="submit"]');
 }
-/** A 1×1 JPEG, to upload. */
-const JPEG = Buffer.from(
+
+/** A JPEG of `width`×`height`, made with macOS's sips from a 1×1 one. */
+const JPEG_1PX = Buffer.from(
   '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==',
   'base64',
 );
-
-await check('uploads an image to the library', async () => {
-  await go('/media/create');
-  const path = `${process.env.TMPDIR ?? '/tmp'}/smoke-${Date.now()}.jpg`;
-  await (await import('node:fs/promises')).writeFile(path, JPEG);
-  const input = await page.waitForSelector('input[type="file"]');
-  await input.uploadFile(path);
-  await fill('input[name="alt"]', 'Smoke test image');
-  await fill('input[name="folder"]', 'smoke');
-  await save();
-  // The form shows the file name too: wait for the redirect to the list,
-  // or it lands after the next step has moved on.
-  await page.waitForFunction(() => location.hash === '#/media', {
-    timeout: 10_000,
+const scratch = await mkdtemp(join(tmpdir(), 'admin-smoke-'));
+async function jpeg(name, width, height) {
+  const path = join(scratch, name);
+  await writeFile(path, JPEG_1PX);
+  execFileSync('sips', ['-z', String(height), String(width), path], {
+    stdio: 'ignore',
   });
-  await waitForText('smoke-');
+  return path;
+}
+
+// ---------------------------------------------------------------------------
+
+await check('a customer account is refused', async () => {
+  await signIn(page, CUSTOMER_EMAIL);
+  await waitForText('no access to the admin');
 });
 
+await check('signs in as the admin', async () => {
+  await signIn(page, ADMIN_EMAIL);
+  await waitForText('Latest orders');
+});
+
+await check('the dashboard counts orders and messages', async () => {
+  const body = await text();
+  for (const tile of ['New orders', 'Orders today', 'New messages']) {
+    if (!body.includes(tile)) throw new Error(`no "${tile}" tile`);
+  }
+});
+
+await check('stays signed in after a reload', async () => {
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitForText('Latest orders');
+});
+
+let uploadedName;
 await check(
-  'edits a product: price in hryvnias, an image from the picker',
+  'uploads a big image: stored at most 2560 px wide, as a new file',
+  async () => {
+    await go('/media/create');
+    uploadedName = `smoke-${RUN}.jpg`;
+    const path = await jpeg(uploadedName, 3000, 1500);
+    const input = await page.waitForSelector('input[type="file"]');
+    await input.uploadFile(path);
+    await fill('input[name="alt"]', 'Smoke test image');
+    await fill('input[name="folder"]', 'smoke');
+    await save();
+    await page.waitForFunction(() => location.hash === '#/media', {
+      timeout: 15_000,
+    });
+    await waitForText(uploadedName);
+    const [row] = await siteRows(
+      visitor
+        .from('media')
+        .select('path, width, height, mime')
+        .eq('name', uploadedName),
+    );
+    if (row.width !== 2560 || row.height !== 1280)
+      throw new Error(`stored ${row.width}×${row.height}`);
+    const file = await fetch(
+      `${SUPABASE_URL}/storage/v1/object/public/media/${row.path}`,
+    );
+    if (!file.ok) throw new Error(`the file answers ${file.status}`);
+    if (file.headers.get('cache-control') !== 'max-age=31536000') {
+      throw new Error(`cache-control ${file.headers.get('cache-control')}`);
+    }
+    const bytes = Buffer.from(await file.arrayBuffer());
+    if (bytes.includes(Buffer.from('Exif')))
+      throw new Error('EXIF left in the file');
+  },
+);
+
+await check(
+  'edits a product: price in hryvnias, an image from the picker; the site follows',
   async () => {
     await go('/products');
     await listRows('price');
@@ -221,43 +311,86 @@ await check(
     await page.waitForFunction(() => location.hash === '#/products', {
       timeout: 10_000,
     });
-    const product = await site(`/products/${slug}`);
-    if (product.price !== Number(price.replace('.', '')))
+    const [product] = await siteRows(
+      visitor.from('product').select('price, image_id').eq('slug', slug),
+    );
+    if (product.price !== Number(price.replace('.', ''))) {
       throw new Error(`the site shows ${product.price}, not ${price} ₴`);
-    if (!product.image?.url.includes('/uploads/'))
-      throw new Error('no image on the site');
+    }
+    if (!product.image_id) throw new Error('no image on the site');
   },
 );
 
-await check('shows a server validation error under its field', async () => {
+await check(
+  "changes a product's categories (set_product_categories)",
+  async () => {
+    await go('/products');
+    await listRows('price');
+    await page.click(FIRST_ROW);
+    const id = await currentId();
+    await page.waitForSelector('input[name="price"]');
+    const before = await siteRows(
+      visitor
+        .from('product_to_category')
+        .select('category_id')
+        .eq('product_id', id),
+    );
+    // Remove every chip: the product then has no category.
+    // A DOM click: the delete icon is an SVG, which Puppeteer won't click.
+    for (let i = 0; i < 20; i += 1) {
+      const removed = await page.evaluate(() => {
+        const icon = document.querySelector(
+          '.MuiAutocomplete-root .MuiChip-deleteIcon',
+        );
+        icon?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        return Boolean(icon);
+      });
+      if (!removed) break;
+    }
+    await save();
+    await page.waitForFunction(() => location.hash === '#/products', {
+      timeout: 10_000,
+    });
+    const after = await siteRows(
+      visitor
+        .from('product_to_category')
+        .select('category_id')
+        .eq('product_id', id),
+    );
+    if (after.length !== 0) throw new Error(`still ${after.length} categories`);
+    // Put them back, through the same RPC the admin uses.
+    const { error } = await adminApi.rpc('set_product_categories', {
+      p_product_id: id,
+      p_category_ids: before.map((r) => r.category_id),
+    });
+    if (error) throw new Error(error.message);
+  },
+);
+
+await check('shows a database check error under its field', async () => {
   await go('/products');
   await listRows('price');
   await page.click(FIRST_ROW);
   await page.waitForSelector('input[name="slug"]');
-  expected.push(/^PATCH \/api\/admin\/products\/[\w-]+ 400$/);
+  expected.push(/^PATCH \/rest\/v1\/product 400$/);
   await fill('input[name="slug"]', 'Not A Slug');
   await save();
-  await waitForText('lower-case letters and digits, joined by single hyphens');
+  await waitForText('Not allowed here');
 });
 
 await check('reorders the homepage sections; the site follows', async () => {
-  const before = (await site('/pages/home')).sections.map((s) => s.id);
+  const before = (await homeSections()).map((s) => s.id);
   await go('/pages?filter=%7B%22q%22%3A%22home%22%7D');
   await openRow('home');
   await waitForText('Sections');
   await page.waitForSelector('button[aria-label="Move down"]:not([disabled])');
   await page.click('button[aria-label="Move down"]:not([disabled])');
-  await page.waitForFunction(
-    async (api, first) =>
-      (await (await fetch(`${api}/pages/home`)).json()).data.sections[1].id ===
-      first,
-    { timeout: 10_000 },
-    API,
-    before[0],
-  );
-  const after = (await site('/pages/home')).sections.map((s) => s.id);
-  if (after[0] !== before[1] || after[1] !== before[0])
-    throw new Error('order unchanged');
+  for (let i = 0; i < 50; i += 1) {
+    const after = (await homeSections()).map((s) => s.id);
+    if (after[0] === before[1] && after[1] === before[0]) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error('order unchanged');
 });
 
 await check(
@@ -282,19 +415,14 @@ await check(
     await fill('input[name="data.title"]', `Smoke title ${RUN}`);
     await save();
     await waitForText('Sections');
-    const section = (await site('/pages/home')).sections.find(
-      (s) => s.id === sectionId,
-    );
-    if (section?.title !== `Smoke title ${RUN}`) {
+    const section = (await homeSections()).find((s) => s.id === sectionId);
+    if (section?.title !== `Smoke title ${RUN}`)
       throw new Error(`the site shows "${section?.title}"`);
-    }
   },
 );
 
-await check('adds a promo section to the homepage', async () => {
-  const count = (await site('/pages/home')).sections.length;
-  // The page form has no other select: this is "New section".
-  // By keyboard: the last save's notification may cover it.
+await check('adds a promo section to the homepage, last', async () => {
+  const count = (await homeSections()).length;
   await page.waitForSelector('[role="combobox"]');
   await page.focus('[role="combobox"]');
   await page.keyboard.press('ArrowDown');
@@ -303,19 +431,16 @@ await check('adds a promo section to the homepage', async () => {
       (li) => li.innerText === 'Promo',
     ),
   );
-  // A DOM click: the option's middle may be under the notification.
   await option.evaluate((li) => li.click());
-  // The list's closing backdrop would take the click.
   await page.waitForSelector('[role="listbox"]', { hidden: true });
   await page.waitForSelector('.MuiBackdrop-root', { hidden: true });
-  // Enabled once the choice has rendered.
   await page.waitForSelector('button[aria-label="Add"]:not([disabled])');
   await page.click('button[aria-label="Add"]');
   await page.waitForSelector('input[name="data.title"]');
   await fill('input[name="data.title"]', `Smoke promo ${RUN}`);
   await save();
   await waitForText('Sections');
-  const sections = (await site('/pages/home')).sections;
+  const sections = await homeSections();
   if (sections.length !== count + 1 || sections.at(-1).type !== 'promo') {
     throw new Error('the site does not show the new section last');
   }
@@ -323,22 +448,56 @@ await check('adds a promo section to the homepage', async () => {
 
 await check('reorders the header menu; the site follows', async () => {
   const titles = async () =>
-    JSON.stringify(await site('/menus/header')).match(/"title":"[^"]*"/g);
+    (
+      await siteRows(
+        visitor
+          .from('menu_item')
+          .select('title, menu!inner(key)')
+          .eq('menu.key', 'header')
+          .order('item_group')
+          .order('position'),
+      )
+    )
+      .map((r) => r.title)
+      .join('|');
   const before = await titles();
   await go('/menus');
   await openRow('header');
   await page.waitForSelector('button[aria-label="Move down"]:not([disabled])');
   await page.click('button[aria-label="Move down"]:not([disabled])');
-  await page.waitForFunction(
-    async (api, b) =>
-      JSON.stringify((await (await fetch(`${api}/menus/header`)).json()).data)
-        .match(/"title":"[^"]*"/g)
-        ?.join() !== b,
-    { timeout: 10_000 },
-    API,
-    before.join(),
-  );
+  for (let i = 0; i < 50; i += 1) {
+    if ((await titles()) !== before) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error('menu order unchanged');
 });
+
+await check(
+  'places two test orders and a message (as the site would)',
+  async () => {
+    // The steps below need two orders in status "new" and an unhandled message.
+    const service = createClient(SUPABASE_URL, SECRET_KEY, options);
+    const [product] = await siteRows(
+      visitor.from('product').select('id').eq('available', true).limit(1),
+    );
+    for (let i = 0; i < 2; i += 1) {
+      const { error } = await service.rpc('place_order', {
+        p_items: [{ productId: product.id, quantity: 1 }],
+        p_name: `Smoke ${RUN}`,
+        p_email: 'smoke@example.com',
+        p_phone: '0671234567',
+        p_shipping_method: 'pickup',
+      });
+      if (error) throw new Error(error.message);
+    }
+    const { error } = await service.rpc('submit_contact', {
+      p_name: `Smoke ${RUN}`,
+      p_email: 'smoke@example.com',
+      p_message: 'A smoke-test message',
+    });
+    if (error) throw new Error(error.message);
+  },
+);
 
 await check('moves a new order to processing', async () => {
   await go('/orders?filter=%7B%22status%22%3A%22new%22%7D');
@@ -354,6 +513,29 @@ await check('moves a new order to processing', async () => {
   );
 });
 
+await check(
+  'an order changed meanwhile (another tab) is not overwritten',
+  async () => {
+    await go('/orders?filter=%7B%22status%22%3A%22new%22%7D');
+    await listRows('number');
+    await page.click(FIRST_ROW);
+    await page.waitForFunction(() =>
+      document.body.innerText.toLowerCase().includes('start processing'),
+    );
+    const id = await currentId();
+    // "Another tab": the same move, from Node.
+    const { error } = await adminApi
+      .from('customer_order')
+      .update({ status: 'processing' })
+      .eq('id', id);
+    if (error) throw new Error(error.message);
+    await click('Decline');
+    await page.waitForSelector('[role="dialog"]');
+    await click('Confirm');
+    await waitForText('changed meanwhile');
+  },
+);
+
 await check('marks a message handled', async () => {
   await go('/contact-messages');
   await listRows('handled');
@@ -367,40 +549,114 @@ await check('changes the site settings; the site follows', async () => {
   await page.waitForSelector('input[name="phone"]');
   await fill('input[name="phone"]', `+380 44 ${RUN}`);
   await save();
-  await page.waitForFunction(
-    async (api, phone) =>
-      (await (await fetch(`${api}/settings`)).json()).data.phone === phone,
-    { timeout: 10_000 },
-    API,
-    `+380 44 ${RUN}`,
-  );
-});
-
-await check('lists accounts (admins only)', async () => {
-  await go('/users');
-  await listRows('name');
-});
-
-if (process.env.EDITOR_EMAIL) {
-  await check('an editor does not see accounts', async () => {
-    await click('Manual Check Admin').catch(() => undefined);
-    await go('/');
-    const context = await browser.createBrowserContext();
-    const editor = await context.newPage();
-    await editor.goto(ADMIN_URL, { waitUntil: 'domcontentloaded' });
-    await editor.waitForSelector('input[name="email"]');
-    await editor.type('input[name="email"]', process.env.EDITOR_EMAIL);
-    await editor.type('input[name="password"]', ADMIN_PASSWORD);
-    await editor.click('button[type="submit"]');
-    await editor.waitForFunction(
-      () => document.body.innerText.includes('Latest orders'),
-      { timeout: 10_000 },
+  for (let i = 0; i < 50; i += 1) {
+    const [settings] = await siteRows(
+      visitor.from('site_settings').select('phone'),
     );
-    const menu = await editor.evaluate(() => document.body.innerText);
-    if (menu.includes('Accounts')) throw new Error('the editor sees Accounts');
-    await context.close();
-  });
-}
+    if (settings.phone === `+380 44 ${RUN}`) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error('the site shows the old phone');
+});
+
+await check(
+  'blocks and unblocks an account (the admin-users function)',
+  async () => {
+    const [target] = await siteRows(
+      adminApi.from('profiles').select('id').eq('email', TARGET_EMAIL),
+    );
+    // Start unblocked, even after a run that stopped half-way.
+    await adminApi.functions.invoke('admin-users', {
+      body: { action: 'unblock', userId: target.id },
+    });
+    const signInError = async () =>
+      (
+        await createClient(
+          SUPABASE_URL,
+          PUBLISHABLE_KEY,
+          options,
+        ).auth.signInWithPassword({
+          email: TARGET_EMAIL,
+          password: PASSWORD,
+          options: { captchaToken: 'XXXX.DUMMY.TOKEN.XXXX' },
+        })
+      ).error?.code ?? null;
+    const stage = async (name, run) => {
+      try {
+        await run();
+      } catch (error) {
+        const buttons = await page.evaluate(() =>
+          [...document.querySelectorAll('button')]
+            .map((b) => b.innerText.trim())
+            .filter(Boolean)
+            .join(', '),
+        );
+        throw new Error(
+          `${name}: ${error.message} (buttons: ${buttons}; sign-in: ${(await signInError()) ?? 'ok'})`,
+        );
+      }
+    };
+
+    await go(`/users/${target.id}`);
+    await stage('the Block button', () => click('Block'));
+    await stage('the confirmation', async () => {
+      await page.waitForSelector('[role="dialog"]');
+      await click('Confirm');
+    });
+    await stage('blocked', async () => {
+      await page.waitForFunction(
+        () => document.body.innerText.toLowerCase().includes('unblock'),
+        { timeout: 15_000 },
+      );
+      const code = await signInError();
+      if (code !== 'user_banned') throw new Error(`sign-in: ${code ?? 'ok'}`);
+    });
+    await stage('unblocked', async () => {
+      // The confirmation's closing overlay would take the click.
+      await page.waitForSelector('[role="dialog"]', { hidden: true });
+      await page.waitForSelector('.MuiBackdrop-root', { hidden: true });
+      await click('Unblock');
+      await page.waitForFunction(
+        () =>
+          [...document.querySelectorAll('button')].some(
+            (b) => b.innerText.trim().toLowerCase() === 'block',
+          ),
+        { timeout: 15_000 },
+      );
+      const code = await signInError();
+      if (code) throw new Error(`sign-in: ${code}`);
+    });
+  },
+);
+
+await check('the audit log names who changed what (admins only)', async () => {
+  const [{ name }] = await siteRows(
+    adminApi.from('profiles').select('name').eq('email', ADMIN_EMAIL),
+  );
+  for (const table of ['product', 'customer_order', 'site_settings']) {
+    await go(
+      `/audit-log?filter=${encodeURIComponent(JSON.stringify({ table_name: table }))}`,
+    );
+    await listRows('table_name');
+    // The newest entry of the table: this run's change, by this admin.
+    const first = await page.$eval('table tbody tr', (tr) => tr.innerText);
+    if (!first.includes(name))
+      throw new Error(`${table}: the latest entry doesn't name the admin`);
+  }
+});
+
+await check('an editor sees neither accounts nor the audit log', async () => {
+  const context = await browser.createBrowserContext();
+  const editor = await context.newPage();
+  watch(editor);
+  await signIn(editor, EDITOR_EMAIL);
+  await waitForText('Latest orders', 15_000, editor);
+  const menu = await text(editor);
+  if (menu.includes('Accounts')) throw new Error('the editor sees Accounts');
+  if (menu.includes('Audit log'))
+    throw new Error('the editor sees the audit log');
+  await context.close();
+});
 
 await browser.close();
 if (problems.length || unexpected.length) {
@@ -409,4 +665,4 @@ if (problems.length || unexpected.length) {
   );
   process.exit(1);
 }
-console.log('All steps passed, no console errors or CSP violations.');
+console.log('All steps passed, no console errors.');

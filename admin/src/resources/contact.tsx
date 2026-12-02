@@ -62,7 +62,7 @@ export const contactMessages: ResourceProps = {
   options: { label: 'Messages' },
   list: () => (
     <List
-      sort={{ field: 'createdAt', order: 'DESC' }}
+      sort={{ field: 'created_at', order: 'DESC' }}
       filterDefaultValues={{ handled: 'false' }}
       filters={[
         <SearchInput key="q" source="q" alwaysOn />,
@@ -71,7 +71,7 @@ export const contactMessages: ResourceProps = {
       exporter={false}
     >
       <Datagrid rowClick="show" bulkActionButtons={false}>
-        <DateField source="createdAt" label="Received" showTime />
+        <DateField source="created_at" label="Received" showTime />
         <TextField source="name" />
         <EmailField source="email" sortable={false} />
         <FunctionField
@@ -87,7 +87,7 @@ export const contactMessages: ResourceProps = {
   show: () => (
     <Show actions={<MessageActions />}>
       <SimpleShowLayout>
-        <DateField source="createdAt" label="Received" showTime />
+        <DateField source="created_at" label="Received" showTime />
         <TextField source="name" />
         <EmailField source="email" />
         <FunctionField
@@ -97,7 +97,7 @@ export const contactMessages: ResourceProps = {
           )}
         />
         <DateField
-          source="handledAt"
+          source="handled_at"
           label="Handled"
           showTime
           emptyText="Not yet"

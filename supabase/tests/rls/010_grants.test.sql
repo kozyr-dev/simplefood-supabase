@@ -1,7 +1,7 @@
 -- Phase 3: pins every grant and every policy, so a change to either shows up
 -- here first. The other files test what the policies let each role do.
 begin;
-select plan(94);
+select plan(114);
 
 -- Table privileges ----------------------------------------------------------------
 
@@ -81,7 +81,8 @@ from (values
   ('profiles', array['own or staff read', 'own update']),
   ('customer_order', array['own or staff read', 'staff update']),
   ('order_item', array['read when the order is visible']),
-  ('contact_submission', array['staff read', 'staff update', 'admin delete'])
+  ('contact_submission', array['staff read', 'staff update', 'admin delete']),
+  ('audit_log', array['admin read'])
 ) as x (t, policies);
 
 select policies_are(
@@ -141,7 +142,13 @@ from (values
   ('set_product_categories', array['uuid', 'uuid[]'], 'anon', array[]::text[]),
   ('set_product_categories', array['uuid', 'uuid[]'], 'authenticated', array['EXECUTE']),
   ('set_blog_post_categories', array['uuid', 'uuid[]'], 'anon', array[]::text[]),
-  ('set_blog_post_categories', array['uuid', 'uuid[]'], 'authenticated', array['EXECUTE'])
+  ('set_blog_post_categories', array['uuid', 'uuid[]'], 'authenticated', array['EXECUTE']),
+  -- Phase 8
+  ('admin_dashboard', array[]::text[], 'anon', array[]::text[]),
+  ('admin_dashboard', array[]::text[], 'authenticated', array['EXECUTE']),
+  ('prune_audit_log', array[]::text[], 'anon', array[]::text[]),
+  ('prune_audit_log', array[]::text[], 'authenticated', array[]::text[]),
+  ('prune_audit_log', array[]::text[], 'service_role', array['EXECUTE'])
 ) as x (f, args, r, privs);
 
 -- No function in public is callable by PUBLIC except the two role checks
@@ -168,16 +175,20 @@ select is(
   'no SECURITY DEFINER function in public'
 );
 
+-- The audit log: authenticated may select (RLS: admins only), never write.
+select table_privs_are('public', 'audit_log', 'authenticated', array['SELECT'], 'authenticated on audit_log: select only');
+select table_privs_are('public', 'audit_log', 'anon', array[]::text[], 'anon on audit_log: nothing');
+
 -- The admin views: authenticated reads (RLS and the staff filter decide the
 -- rows), anon nothing; both run as the caller.
 select table_privs_are('public', v, 'authenticated', array['SELECT'], format('authenticated on %s', v))
-from unnest(array['admin_product', 'admin_blog_post']) as v;
+from unnest(array['admin_product', 'admin_blog_post', 'admin_page', 'admin_menu', 'admin_order', 'admin_contact_message', 'admin_user', 'admin_audit_log']) as v;
 select table_privs_are('public', v, 'anon', array[]::text[], format('anon on %s', v))
-from unnest(array['admin_product', 'admin_blog_post']) as v;
+from unnest(array['admin_product', 'admin_blog_post', 'admin_page', 'admin_menu', 'admin_order', 'admin_contact_message', 'admin_user', 'admin_audit_log']) as v;
 select ok(
   (select bool_and(c.reloptions @> array['security_invoker=on'])
    from pg_class as c
-   where c.oid in ('public.admin_product'::regclass, 'public.admin_blog_post'::regclass)),
+   where c.relnamespace = 'public'::regnamespace and c.relkind = 'v' and c.relname like 'admin\_%'),
   'the admin views are security_invoker'
 );
 

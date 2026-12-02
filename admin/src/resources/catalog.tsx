@@ -49,7 +49,7 @@ const ProductList = () => (
       <MoneyField source="price" label="Price" />
       <BooleanField source="available" sortable={false} />
       <ReferenceArrayField
-        source="categoryIds"
+        source="category_ids"
         reference="product-categories"
         label="Categories"
         sortable={false}
@@ -67,8 +67,8 @@ const ProductForm = () => (
     <TextInput source="title" validate={required()} />
     <TextInput source="slug" validate={required()} helperText={SLUG_HELP} />
     <MoneyInput source="price" label="Price" validate={required()} />
-    <MediaInput source="imageId" label="Image" />
-    <ReferenceArrayInput source="categoryIds" reference="product-categories">
+    <MediaInput source="image_id" label="Image" />
+    <ReferenceArrayInput source="category_ids" reference="product-categories">
       <AutocompleteArrayInput optionText="name" label="Categories" />
     </ReferenceArrayInput>
     <HtmlInput source="description" label="Description" />

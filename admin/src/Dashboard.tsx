@@ -18,10 +18,10 @@ import { alpha } from '@mui/material/styles';
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Loading, RecordContextProvider, Title } from 'react-admin';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { OrderStatusField } from './components/fields';
 import { displayHryvnias } from './lib/money';
-import { adminActions } from './providers/dataProvider';
+import { adminActions } from './providers/actions';
 
 /** A link to a list with filters set. */
 const listLink = (resource: string, filter: object) =>
@@ -77,9 +77,10 @@ function Tile({
 }
 
 export function Dashboard() {
+  const navigate = useNavigate();
   const { data, isPending, error } = useQuery({
     queryKey: ['admin-dashboard'],
-    queryFn: async () => (await adminActions.dashboard()).data,
+    queryFn: () => adminActions.dashboard(),
     refetchInterval: 60_000,
   });
   if (isPending) return <Loading />;
@@ -168,14 +169,17 @@ export function Dashboard() {
             </TableHead>
             <TableBody>
               {data.latestOrders.map((order) => (
+                // A row can't be an <a> inside <tbody> (invalid HTML): the
+                // row navigates on click, the number is the real link.
                 <TableRow
                   key={order.id}
                   hover
-                  component={Link}
-                  to={`/orders/${order.id}/show`}
-                  sx={{ textDecoration: 'none' }}
+                  onClick={() => navigate(`/orders/${order.id}/show`)}
+                  sx={{ cursor: 'pointer' }}
                 >
-                  <TableCell>№{order.number}</TableCell>
+                  <TableCell>
+                    <Link to={`/orders/${order.id}/show`}>№{order.number}</Link>
+                  </TableCell>
                   <TableCell>
                     {new Date(order.createdAt).toLocaleString('uk-UA')}
                   </TableCell>

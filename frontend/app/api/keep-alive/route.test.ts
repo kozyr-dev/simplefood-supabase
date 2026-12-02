@@ -1,8 +1,12 @@
 /** @jest-environment node */
+import { adminClient } from "@/shared/supabase/admin";
 import { publicClient } from "@/shared/supabase/public";
 import { GET } from "./route";
 
 jest.mock("@/shared/supabase/public", () => ({ publicClient: jest.fn() }));
+jest.mock("@/shared/supabase/admin", () => ({ adminClient: jest.fn() }));
+
+const rpc = jest.fn();
 
 const limit = jest.fn();
 const request = (authorization?: string) =>
@@ -13,6 +17,8 @@ describe("GET /api/keep-alive", () => {
     jest.clearAllMocks();
     (publicClient as jest.Mock).mockReturnValue({ from: () => ({ select: () => ({ limit }) }) });
     limit.mockResolvedValue({ data: [{ id: 1 }], error: null });
+    (adminClient as jest.Mock).mockReturnValue({ rpc });
+    rpc.mockResolvedValue({ data: 0, error: null });
     process.env.CRON_SECRET = "s3cret";
   });
 
@@ -22,6 +28,7 @@ describe("GET /api/keep-alive", () => {
     expect(response.status).toBe(204);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(limit).toHaveBeenCalledWith(1);
+    expect(rpc).toHaveBeenCalledWith("prune_audit_log");
   });
 
   it.each([[undefined], ["Bearer wrong"], ["s3cret"]])(
@@ -42,6 +49,14 @@ describe("GET /api/keep-alive", () => {
   it("answers 500 when the database fails", async () => {
     const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
     limit.mockResolvedValue({ data: null, error: { code: "PGRST000", message: "x" } });
+
+    expect((await GET(request("Bearer s3cret"))).status).toBe(500);
+    spy.mockRestore();
+  });
+
+  it("answers 500 when pruning the audit log fails", async () => {
+    const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    rpc.mockResolvedValue({ data: null, error: { code: "42501", message: "x" } });
 
     expect((await GET(request("Bearer s3cret"))).status).toBe(500);
     spy.mockRestore();

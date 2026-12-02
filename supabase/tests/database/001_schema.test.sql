@@ -13,7 +13,8 @@ select tables_are(
     'page', 'page_section',
     'profiles',
     'customer_order', 'order_item',
-    'contact_submission'
+    'contact_submission',
+    'audit_log'
   ],
   'public has exactly the app tables'
 );

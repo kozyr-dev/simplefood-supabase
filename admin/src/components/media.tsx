@@ -13,6 +13,7 @@ import Typography from '@mui/material/Typography';
 import { useState, type ChangeEvent } from 'react';
 import {
   Labeled,
+  ReferenceField,
   useCreate,
   useGetList,
   useGetOne,
@@ -21,24 +22,25 @@ import {
   useRecordContext,
   type RaRecord,
 } from 'react-admin';
+import { storageUrl } from '../lib/storage';
 
 /** The parts of a media record the admin shows. */
 export interface MediaRecord extends RaRecord {
-  url: string;
+  /** The object's key in the Storage bucket `media`. */
+  path: string;
   name?: string;
   alt: string | null;
-  formats: Partial<Record<'thumbnail' | 'small', { url: string }>> | null;
 }
 
-/** The smallest copy there is. */
-export const thumbnailOf = (media: Pick<MediaRecord, 'url' | 'formats'>) =>
-  media.formats?.thumbnail?.url ?? media.formats?.small?.url ?? media.url;
-
+/**
+ * The image itself: Storage has no smaller copies on the Free plan (S10),
+ * so thumbnails are the full image, loaded lazily and scaled by CSS.
+ */
 export function Thumbnail({
   media,
   size = 64,
 }: {
-  media?: Pick<MediaRecord, 'url' | 'formats' | 'alt'> | null;
+  media?: Pick<MediaRecord, 'path' | 'alt'> | null;
   size?: number;
 }) {
   if (!media) {
@@ -55,25 +57,44 @@ export function Thumbnail({
   }
   return (
     <img
-      src={thumbnailOf(media)}
+      src={storageUrl(media.path)}
       alt={media.alt ?? ''}
       width={size}
       height={size}
+      loading="lazy"
+      decoding="async"
       style={{ objectFit: 'cover', borderRadius: 4, display: 'block' }}
     />
   );
 }
 
-/** A list column: the record's own image (`image` object, e.g. products). */
+/** The record in context, as a thumbnail (inside a ReferenceField to media). */
+function MediaThumbnail({ size }: { size: number }) {
+  const media = useRecordContext<MediaRecord>();
+  return <Thumbnail media={media} size={size} />;
+}
+
+/**
+ * A list column: the record's image by id (`image_id`). react-admin
+ * gathers the ids of a page's rows into one request.
+ */
 export function ImageField({
-  source = 'image',
+  source = 'image_id',
 }: {
   source?: string;
   label?: string;
   sortable?: boolean;
 }) {
-  const record = useRecordContext();
-  return <Thumbnail media={record?.[source] as MediaRecord | null} size={48} />;
+  return (
+    <ReferenceField
+      source={source}
+      reference="media"
+      link={false}
+      emptyText=" "
+    >
+      <MediaThumbnail size={48} />
+    </ReferenceField>
+  );
 }
 
 /** One image by id, loaded (for pickers and section previews). */
@@ -110,7 +131,7 @@ export function MediaPickerDialog({
     'media',
     {
       pagination: { page, perPage },
-      sort: { field: 'createdAt', order: 'DESC' },
+      sort: { field: 'created_at', order: 'DESC' },
       filter: { q },
     },
     { enabled: open },
