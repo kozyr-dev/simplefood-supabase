@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "SimpleFood on Supabase + Vercel: database, auth, storage (supabase/), site (frontend/), admin (admin/)",
+  "type": "module",
   "scripts": {
     "db:start": "supabase start",
     "db:stop": "supabase stop",
@@ -12,11 +13,20 @@
     "auth:smoke": "node scripts/auth-smoke.mjs",
     "format:check": "prettier --check scripts",
     "rls:smoke": "node scripts/rls-smoke.mjs",
-    "logic:smoke": "node scripts/logic-smoke.mjs"
+    "logic:smoke": "node scripts/logic-smoke.mjs",
+    "import": "node --env-file=scripts/import/.env.local scripts/import/import.ts",
+    "import:source:up": "node scripts/import/source.mjs up",
+    "import:source:down": "node scripts/import/source.mjs down",
+    "import:test": "node --test 'scripts/import/lib/*.test.ts'",
+    "import:typecheck": "tsc -p scripts/import"
   },
   "devDependencies": {
     "@supabase/supabase-js": "2.119.0",
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
     "prettier": "^3.9.10",
-    "supabase": "3.2.0"
+    "supabase": "3.2.0",
+    "typescript": "5.9.3"
   }
 }

@@ -24,7 +24,7 @@ The Supabase version gets its own free Vercel domain (`<name>.vercel.app`, maybe
 
 ### Isolation rules (apply to every phase)
 
-- **I1 No connections to the original.** Never connect to the production or local Nest databases, the VPS, or the original GitHub repos. Data comes only from a dump file the user puts in `scripts/import/data/` (git-ignored), and from the copied `api/uploads/`.
+- **I1 No connections to the original.** Never connect to the production or local Nest databases, the VPS, or the original GitHub repos. Data comes only from a dump file the user puts in `scripts/import/data/` (git-ignored), and from the copied `api/uploads/`. The import (phase 6) restores that file into a throwaway local Postgres 18 container and reads from there: a copy, not a Nest database.
 - **I2 Never run `docker compose` in `api/`.** Its `name: simplefood` is the original's Compose project, so it would reuse the original's containers and its Postgres volume. The local Supabase stack uses its own `project_id`.
 - **I3 New credentials everywhere:** a new Supabase project, a new Turnstile widget, new Vercel projects, and email-provider credentials of its own (Resend, S15). Nothing is copied from `api/.env`, `frontend/.env` or `info/`.
 - **I4 No DNS changes** to `kozyr.info` unless the user decides on a custom domain later.
@@ -1091,28 +1091,179 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
       - the route handlers call `mailer()` (`@/shared/lib/mail`) inside `after()`, with the emails from the features' `index.server.ts`
     - **Phase 9:** the Resend account, API key and env vars
 
-### 6. Data import (`scripts/import/`, Node + `pg` + `@supabase/supabase-js`)
+### 6. Data import (`scripts/import/`, Node 24 + `pg` + `@supabase/supabase-js`)
 
-1. **Source (I1):** a `pg_dump --data-only` file that the user makes and places in `scripts/import/data/` (git-ignored), plus the copied `api/uploads/`. The script reads only those files and never opens a connection to a Nest database.
-2. **Users:** for each `app_user`, call `auth.admin.createUser` with:
-   - `id` (S14)
-   - `email`
-   - `password_hash` (Strapi `$2a$` and Nest bcrypt hashes)
-   - `email_confirm: true` for everyone (they're existing customers; with Confirm email on, an unconfirmed user couldn't sign in)
-   - `user_metadata.name`
+**Goal:** one command copies the Nest data into a Supabase project, keeping every id, then proves the copy matches. It runs against the local stack in this phase and against the remote project in phase 9. The data covers users, content, orders, contact messages and media files.
 
-   Then upsert `profiles` (`role`, `phone`, `address`). Blocked users are banned.
-3. **Content and orders:** copy table by table in dependency order, keeping ids. Then:
-   - rewrite `src="/uploads/…"` in HTML fields to the public URL
-   - fill `blog_post.excerpt`
-   - set the identity sequence of `customer_order.number` past the highest number
-4. **Media:** upload the 221 files from `uploads/` (originals only; `formats` copies are skipped) and set `media.path`.
-5. **Mode:** `--dry-run`, `--replace`, and counts checked against the source before it reports success, as in `api/src/strapi-import`.
-6. **Done when:**
-   - a run against the local stack matches every count
-   - every product has an image
-   - every page's section order matches the source
-   - an imported customer signs in with their old password
+**Who does what:** only the user can make the dump (step 1). The script follows the working mode: the user writes it, unless they ask Claude to implement it.
+
+**Checked (2026-12-01):**
+- **Supabase docs (Context7):** `auth.admin.createUser({ id, email, password_hash, email_confirm })` accepts bcrypt and Argon2 hashes. The docs say a custom `id` "must be in UUID V4 format".
+- **The local stack (GoTrue v2.198.0), tested with throwaway users that were then deleted:**
+  - a **UUID v7 id is kept**
+  - `$2b$` hashes (Nest's `bcrypt`) and `$2a$` hashes (Strapi) **sign in with the old password**
+  - the hook adds `user_role`
+  - `ban_duration` blocks sign-in (`user_banned`)
+
+  That settles S14 locally. The remote project is checked by phase 9's dry run; the remap fallback from S14 stays in case it refuses v7 ids.
+- **Source database:** Nest runs `postgres:18-alpine` (`api/docker-compose.yml`), and its schema uses `uuidv7()` defaults. So the dump restores only into Postgres 18; the local Supabase stack is 17.
+- **Tools:** this machine has no `pg_dump`, `pg_restore` or `psql`. They run inside containers.
+- **Files:** `api/uploads/` holds 220 files (7.9 MB), in one flat folder, with no resized copies.
+- **npm:** `pg` 8.23.1 (2026-09-30) and `@types/pg` 8.23.1 (2026-08-17).
+
+1. **The dump (the user, I1).**
+   - Make it from the Nest database you want to copy: production for the real data, or the local Nest database for a rehearsal. Run it wherever you normally reach that database. For example, in its Postgres container:
+
+     ```sh
+     docker exec <nest-db-container> pg_dump -U <user> -d <db> \
+       --format=custom --no-owner --no-privileges \
+       --exclude-table-data=refresh_token --exclude-table-data=account_token \
+       > simplefood.dump
+     ```
+
+     **The local Nest database** is the container `simplefood-postgres-1` (Compose project `simplefood`, started from the original's `api/`). From this repo's root:
+
+     ```sh
+     docker exec simplefood-postgres-1 sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --no-privileges --exclude-table-data=refresh_token --exclude-table-data=account_token' > scripts/import/data/simplefood.dump
+     ```
+
+     It's a full dump (schema and data), not `--data-only`, because the staging database in step 2 needs the tables. The token tables' rows are left out: they're session and email-link hashes, useless after the move.
+   - Put it at `scripts/import/data/simplefood.dump` (git-ignored).
+   - **It holds personal data:** emails, phones, addresses and password hashes. Never commit, paste or upload it, and delete it after phase 9. Claude never makes the dump and never opens it; Claude sees only what the script prints (step 8).
+   - **Files:** the script reads `api/uploads/` by default. If production has newer uploads, copy its folder to `scripts/import/data/uploads/` and pass `--uploads scripts/import/data/uploads`.
+2. **Staging database: a throwaway copy made from the dump.** The script reads from a Postgres 18 container restored from the file, never from a Nest database (I1).
+   - `scripts/import/source.mjs up`:
+     - runs `docker run -d --rm --name simplefood-import-source -p 127.0.0.1:54399:5432 -e POSTGRES_PASSWORD=import -v "$PWD/scripts/import/data:/data:ro" postgres:18-alpine`
+     - waits for `pg_isready`
+     - runs `pg_restore -U postgres -d postgres --no-owner --no-privileges --exit-on-error /data/simplefood.dump` inside the container
+   - `scripts/import/source.mjs down` runs `docker stop simplefood-import-source`; `--rm` then removes the container and its anonymous volume.
+   - **The container has its own name and port, and no named volume.** It's never the Compose project `simplefood` (I2) and never the original's volume.
+   - Root `package.json`: `import:source:up` and `import:source:down`.
+3. **Layout and tooling.**
+   - `scripts/import/import.ts` is the CLI. `scripts/import/lib/` holds the pure code:
+     - `map.ts`: source row → target row, per table
+     - `uploads.ts`: the `/uploads/` rewrite
+     - `excerpt.ts`: `toExcerpt`, ported from `api/src/blog/mappers/markdown-excerpt.ts` with its spec; phase 8's admin reuses it
+     - `checks.ts`: the step 8 comparisons
+   - **TypeScript run directly by Node 24** (type stripping), so there's no build step. That allows erasable syntax only: no `enum` and no parameter properties, and imports end in `.ts`. `tsc --noEmit -p scripts/import` checks the types, which needs `typescript` added at the root.
+   - **Tests:** `node --test scripts/import/lib/`, Node's built-in runner, so no new test framework. CI's `db` job runs them and the type check; Prettier already covers `scripts/`.
+   - **Dependencies:** `pg` and `@types/pg`, pinned. `@supabase/supabase-js` is already at the root.
+4. **Connections** (`scripts/import/.env.local`, git-ignored by `.env*`; loaded with `node --env-file`):
+   - `SOURCE_DATABASE_URL=postgresql://postgres:import@127.0.0.1:54399/postgres`
+   - `TARGET_DATABASE_URL`:
+     - locally: `postgresql://postgres:postgres@127.0.0.1:54322/postgres`
+     - phase 9: the remote project's session-pooler string
+   - `SUPABASE_URL` and `SUPABASE_SECRET_KEY`:
+     - locally: the URL and service-role key from `supabase status`
+     - phase 9: the project URL and an `sb_secret_…` key
+   - **Guard:** the script refuses a target that isn't on `127.0.0.1`/`localhost` unless `--remote` is passed. It never prints a connection string.
+5. **Read and map** (in memory: the data is small).
+   - **`media`:**
+     - `url` (`/uploads/<file>`) becomes `path` = `<id>.<ext>`, the phase 5 convention, with the extension lowercased
+     - `formats` is dropped, but its URLs go into the rewrite map
+     - the other columns are copied as they are
+   - **Same columns, ids and `created_at`/`updated_at`:** `product_category`, `product`, `product_to_category`, `blog_category`, `blog_post`, `blog_post_to_category`, `menu`, `menu_item`, `site_settings`, `page`, `page_section`, `customer_order`, `order_item`, `contact_submission`.
+   - **`blog_post.excerpt`** = `toExcerpt(text)` (S13).
+   - **`app_user`** becomes an Auth user plus a profile (step 7).
+   - **Not copied:** `refresh_token`, `account_token` and TypeORM's `migrations` table.
+   - **The `/uploads/` rewrite** applies to every text and jsonb value: product descriptions, blog text, `page_section.data` at any depth, `site_settings` and `menu_item.link`.
+     - `(https?://<host>)?/uploads/<file>` becomes `${SUPABASE_URL}/storage/v1/object/public/media/<path>`.
+     - The map is built from `media.url` and every `formats.*.url`, so a link to a resized copy points at its original.
+     - An unknown file is left as it is and reported as a warning, with the table and id.
+6. **Pre-flight, before any write** (also the whole of `--dry-run`):
+   - **Source:**
+     - every `media` row has its file
+     - files without a row are reported
+     - every media id referenced in section data exists
+   - **Target:**
+     - the content tables are empty, or `--replace` is given
+     - no Auth user has a source email under a different id
+   - **Constraint dry run:** everything is inserted inside a transaction that's always rolled back.
+     - Users are inserted straight into `auth.users`, as `seed.sql` does, so `handle_new_user` and the foreign keys run exactly as they will.
+     - Each row is inserted under a savepoint, so every failure is collected. Each is reported as table, id and constraint name, never the value.
+   - **Target checks stricter than Nest's**, where failures are likely:
+     - `profiles`: a name without control characters; the phone pattern
+     - `media`: the `folder` pattern; a non-empty `name`
+     - `customer_order`: the phone pattern; a non-empty `name`
+     - `page_section`: the JSON schema (S12)
+   - **No silent fixes:** a failure stops the run. Each fix becomes an explicit mapping rule, listed in this plan and logged per id when it applies. An example is "an invalid profile phone becomes null".
+7. **Write** (skipped with `--dry-run`), in this order:
+   1. **`--replace`:**
+      - truncate the content, order, contact and `media` tables
+      - delete the Auth users whose ids are in the source (their profiles cascade)
+      - remove the Storage objects at the source's paths
+
+      Other Auth users are never touched; locally, the seed's test accounts stay.
+   2. **Auth users** through the Admin API: `createUser({ id, email, password_hash, email_confirm: true, user_metadata: { name } })`.
+      - Everyone is confirmed: they're existing customers, and with Confirm email on, an unconfirmed user couldn't sign in.
+      - Blocked users get `updateUserById(id, { ban_duration: '876000h' })`, 100 years (Auth has no "forever"). Phase 8's `admin-users` function uses the same value to block, and `'none'` to unblock.
+   3. **Files:** each `media` row's file goes to `media/<path>` with `contentType` = `mime`, `cacheControl: '31536000'` and `upsert: true`, so a rerun overwrites. Four uploads at a time.
+   4. **One database transaction** (`pg`, as `postgres`):
+      - the profiles' `role`, `phone`, `address` and `created_at`
+      - then the tables in foreign-key order: `media` → `product_category` → `product` → `product_to_category` → `blog_category` → `blog_post` → `blog_post_to_category` → `menu` → `menu_item` → `site_settings` → `page` → `page_section` → `customer_order` (`overriding system value`) → `order_item` → `contact_submission`
+      - `alter table public.customer_order alter column number restart with <max + 1>`
+      - commit
+
+   If step 4 fails, the users and files are already in: fix the cause and rerun with `--replace`. Profiles' `updated_at` becomes the import time, because the `moddatetime` trigger fires on update. Every other row keeps its timestamps, since those triggers don't fire on insert.
+8. **Checks** (after every real run, and on their own with `--check`):
+   - **Counts:** each table matches the source; Auth users = `app_user` rows; there's a Storage object for every `media` row
+   - **No `/uploads/` left** in any text or jsonb column
+   - **Images:** the number of products with an image equals the source's
+   - **Section order:** for every page, the `(position, id)` sequence equals the source's
+   - **`get_page(slug)`** returns every published page through the publishable key (RLS as anon)
+   - **Order numbers:** the next `customer_order.number` is greater than every imported number
+   - **Output:** counts, ids and warnings only. Never names, emails, phones, addresses or text, as `api/src/strapi-import` does.
+9. **CLI:** `npm run import -- [--dry-run] [--replace] [--check] [--uploads <dir>] [--remote]`. It's `node --env-file=scripts/import/.env.local scripts/import/import.ts`.
+10. **Tests** (`node --test`):
+    - **The rewrite:** relative and absolute URLs, a resized copy, an unknown file, Cyrillic and encoded file names
+    - **The excerpt:** the ported spec
+    - **`path`** from a `media` row
+    - **Errors:** pre-flight messages carry no values
+11. **Done when:**
+    - `npm run import:source:up` restores the dump, and `npm run import -- --dry-run` reports no failures
+    - after `npm run db:reset`, `npm run import -- --replace` passes every check in step 8; running it again passes again
+    - you sign in on the local stack with your own original account and its old password, and a staff account gets the right `user_role`
+    - `npm run db:test` and the smoke scripts still pass (`npm run db:reset` brings back the seed afterwards)
+    - `npm run import:source:down` has removed the staging container
+
+- ✅ **Done (2026-12-01)**, implemented by Claude at the user's request, from a dump of the **local** Nest database.
+  - **Files:**
+    - `scripts/import/source.mjs` (`up` / `down`): the staging container
+    - `scripts/import/import.ts`: the CLI (read → pre-flight → write → checks)
+    - `scripts/import/lib/`: `map.ts`, `uploads.ts`, `excerpt.ts` and `checks.ts`, with tests
+    - `scripts/import/tsconfig.json` (type check only) and `scripts/import/.env.example`
+  - **Root `package.json`:**
+    - `"type": "module"`, so Node runs the `.ts` files as ES modules
+    - the scripts `import`, `import:source:up`, `import:source:down`, `import:test` (51 tests) and `import:typecheck`
+    - pinned: `pg` 8.23.1, `@types/pg` 8.23.1, `typescript` 5.9.3 (the site's version), `@types/node` 24.19.2
+  - **CI (`db` job):** `import:typecheck` and `import:test`. Prettier already covers `scripts/`.
+  - **The source:**
+    - 5 users: 4 customers with Strapi `$2a$` hashes, and 1 admin with a Nest `$2b$` hash; none blocked
+    - 79 media rows (64 with resized copies), 219 referenced files plus 1 file that belongs to no row (not uploaded)
+    - 41 products, 10 pages, 42 sections
+    - 7 orders, all old Strapi orders with no items
+    - 4 contact messages
+    - the token tables are empty, as the dump excluded their rows
+  - **Links:** the only upload links were 7 images in two sections (`contact`, `shipping`), as absolute URLs to Strapi's old dev server (`http://localhost:1338/uploads/…`). All were rewritten to Storage URLs, and each loads (200).
+  - **Verified on the local stack:**
+    - the dry run is clean (270 rows inserted, read back and rolled back)
+    - the pre-flight catches a broken staging row: a bad profile phone, a bad media folder and invalid section data were each reported by id and constraint, without the value, and nothing was written
+    - the import with `--replace` after `db:reset` passes every check
+    - a second `--replace` run passes again, and `--check` alone passes
+    - all 5 accounts keep their password hash, and get the right `user_role` claim (the admin included), checked through magic-link sessions without knowing any password
+    - 79/79 Storage objects with `max-age=31536000`
+    - `get_page` works as anon for all 10 published pages
+    - the next order number is 8
+    - `db:test` passes 391/391 on both the imported data and the seed
+  - **Beyond the plan:**
+    - **The checks compare every column of every row** against the planned rows, not just counts.
+    - **The dry run also reads the rows back** and compares them, so type round-trips (microsecond timestamps, jsonb) are proven before anything is written.
+  - **Deviations:**
+    - **`rls:smoke` and `logic:smoke` assert the seed's content** (its pages and sections), so they pass only after `npm run db:reset`. `auth:smoke` passes on either. The local stack was left with the **imported** data, for phase 7.
+    - **The ban path didn't run here,** because no source user is blocked. It was tested on local Auth beforehand (`ban_duration` → `user_banned`).
+  - **Left for the user:**
+    - sign in on the local stack with your own original account and its old password
+    - phase 9: the same import into the remote project with `--remote`, from a fresh dump; production, if that's the source wanted
 
 ### 7. Site (`frontend/`)
 
@@ -1179,7 +1330,7 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
        - `set_user_role` (`FORBIDDEN`, `OWN_ACCOUNT`)
      - **Views:** products and posts are read through `admin_product` / `admin_blog_post` (with `category_ids`). Check whether `ra-supabase-core` can also write through them; they're auto-updatable except `category_ids`, but only `select` is granted so far.
 3. **Media:** a browser resize and re-encode (canvas or `browser-image-compression`), then `storage.from('media').upload`, then the row insert. Deleting removes the object, then the row.
-4. **Users:** a list from `profiles`; role edits for admins; block and unblock through `supabase.functions.invoke('admin-users')`. The Edge Function checks the caller's `user_role = admin` before calling `auth.admin.updateUserById(id, { ban_duration })`.
+4. **Users:** a list from `profiles`; role edits for admins; block and unblock through `supabase.functions.invoke('admin-users')`. The Edge Function checks the caller's `user_role = admin` before calling `auth.admin.updateUserById(id, { ban_duration })`: `'876000h'` to block (as the import), `'none'` to unblock.
 5. **Dashboard:** new orders and unhandled messages through `getList` counts.
 6. **Audit log** (moved from phase 4, step 8, by the user on 2026-12-01). It replaces Nest's D11 log lines: who changed what in the admin, and when.
    - **Migration:**
