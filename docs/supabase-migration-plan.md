@@ -2237,7 +2237,7 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
      - the deviations
    - **Later changes:**
      - **migrations:** locally first (`db:reset`, `db:test`), then `db push --remote`
-     - **auth settings:** `config diff` then `config push`, with the production captcha variable set
+     - **auth settings:** `config diff` then `config push`, with **both** production variables set (`PRODUCTION_AUTH_CAPTCHA_SECRET`, `PRODUCTION_AUTH_SMTP_PASSWORD`); then `remote:check`
      - **the function:** `functions deploy`
      - Vercel redeploys on push.
 
@@ -2248,6 +2248,36 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
     - the keep-alive cron has run
     - the dump and the `import` key are deleted
     - the original site still works unchanged (S17)
+
+- ✅ **Done (2026-12-11)**, deployed and checked by the user; Claude implemented step 1 and the fixes below, and ran the remote checks.
+  - **URLs:**
+    - site: https://simplefood-supabase.vercel.app
+    - admin: https://simplefood-supabase-vwok.vercel.app (Vercel added the suffix; `simplefood-supabase-admin` wasn't used)
+    - Supabase: project `tgwshauhfpvkeunwxfty`, eu-west-1, Free plan; Vercel functions in `dub1`
+  - **Versions:** Supabase CLI 3.5.0 (3.6.0 is out); Node 24.x on Vercel.
+  - **Checks:**
+    - `test db --remote` passed (461)
+    - `remote:check` 19/19
+    - every browser check in step 8 passed (user), including a real phone photo, sign-up and reset through Resend, the cron run once and the original site unchanged
+  - **Advisors after the auth push:**
+    - security: `rls_auto_enable()` × 2 (Supabase's own event-trigger function, above), `private.rate_limit` without policies (intended), **leaked password protection off** (Pro plan and above, per the Supabase docs) and **too few MFA options** (TOTP off on purpose: the site has no MFA)
+    - performance: 12 unused indexes (a new project; look again in a few weeks)
+    - health: clean
+  - **Set by hand outside the repo (redo these on a new project):**
+    - **Vercel:** both projects, their env vars (step 6) and the domains
+    - **Cloudflare:** the Turnstile widget, hostnames `simplefood-supabase.vercel.app` and `simplefood-supabase-vwok.vercel.app`
+    - **Resend:** two sending-only API keys, one for the site's `SMTP_PASSWORD` and `supabase-auth` for Auth
+    - **Supabase:** the `vercel-site` secret key, and the **captcha secret, re-entered in the Dashboard** (Authentication → Attack Protection) after the push sent a wrong value. Everything else in Auth comes from `config push`; `config diff` showed 0 differences afterwards.
+  - **Deviations:**
+    - **The skip rule (`0d549a8`):** `[ "$VERCEL_ENV" != "production" ]` cancelled the first deploys of both projects, which never got `VERCEL_ENV`. It is now `[ "$VERCEL_ENV" = "preview" ]`: when unsure, it builds. Confirmed: a docs-only commit (`214b941`) showed "Canceled by Ignored Build Step" in both.
+    - **Auth emails through Resend (S15 addendum 2, `214b941`):** the Free plan refuses custom templates with the built-in mailer.
+    - **`TURNSTILE_SECRET`** was missing from the site's first deploy: `/api/orders` and `/api/contact` answered 500 until it was set and redeployed.
+    - **Manual redeploys** need "Use project's Ignore Build Step" unticked, or the unchanged commit is skipped.
+  - **Cleanup:** the dump, the CA certificate and `scripts/import/.env.remote` deleted on 2026-12-11; the staging import container was removed after the import.
+  - **Still open:**
+    - **the user:** delete the `import` secret key (Dashboard → API Keys)
+    - **the user:** a week of keep-alive: one run a day in Vercel's logs, and the project not marked inactive
+    - **optional:** the three `npm audit --omit=dev` advisories found before the deploy (`immutable` and `baseline-browser-mapping` through Next's build tools, `dompurify` through react-admin's rich text input), all transitive with fixes available
 
 ## Verification (whole project)
 
