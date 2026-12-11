@@ -2278,6 +2278,17 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
     - **the user:** delete the `import` secret key (Dashboard → API Keys)
     - **the user:** a week of keep-alive: one run a day in Vercel's logs, and the project not marked inactive
     - **optional:** the three `npm audit --omit=dev` advisories found before the deploy (`immutable` and `baseline-browser-mapping` through Next's build tools, `dompurify` through react-admin's rich text input), all transitive with fixes available
+  - **`api/` removed (2026-12-11, by the user), after a check that nothing depends on it:**
+    - the site, the admin, CI, the tests and both deploys never used it; they only name `api/src/...` files in "ported from" comments, like the migrations and this plan
+    - it was a real folder inside this copy, not a link, and no container ran from it. The original Nest project is elsewhere and keeps its own copy (S17).
+    - **its 359 tracked files** stay readable in git history, e.g. `git show 7504f27:api/src/orders/services/pricing.ts`
+    - **untracked, gone for good:**
+      - `api/.env`: a copy of the original's secrets (I3)
+      - `api/uploads/`: 220 images, already in Storage
+      - `node_modules`, `dist`, `coverage`: can be recreated
+    - **it also ends the I2 risk:** no `docker compose` in `api/` can start the original's containers
+    - `.gitignore` no longer lists `api/uploads/`
+    - **a later import** needs `--uploads <folder>`, since the default is still `api/uploads`
 
 ## Verification (whole project)
 

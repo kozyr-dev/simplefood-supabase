@@ -11,7 +11,6 @@ coverage/
 info/
 
 # Local data, kept out of git (I1): the copied uploads and the import dump
-api/uploads/
 scripts/import/data/
 
 # Supabase CLI state
