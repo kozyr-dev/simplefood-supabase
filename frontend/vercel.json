@@ -1,4 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["dub1"],
+  "ignoreCommand": "[ \"$VERCEL_ENV\" != \"production\" ] || git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . || exit 1",
   "crons": [{ "path": "/api/keep-alive", "schedule": "0 6 * * *" }]
 }

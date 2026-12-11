@@ -26,9 +26,11 @@ module.exports = (phase: string): NextConfig => {
   }
 
   return {
-    // Removed in phase 9: Vercel builds without it.
-    output: "standalone",
     reactStrictMode: true,
+    // This folder, not the repo root: Next would otherwise pick the root from
+    // the lockfiles it finds (there's one in each) and warn about it.
+    turbopack: { root: __dirname },
+    outputFileTracingRoot: __dirname,
     images: {
       unoptimized: isDev,
       // The Supabase Storage bucket `media` (S10): only its public objects.

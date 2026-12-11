@@ -226,13 +226,16 @@ web3 = 30
 # resend (the site's forms send `captchaToken`). Locally the secret is
 # Cloudflare's always-passing test secret, from supabase/.env.local (see
 # supabase/.env.example); its test site key produces the token
-# XXXX.DUMMY.TOKEN.XXXX, which the smoke scripts send. Phase 9: the real
-# secret for the remote project; run `supabase config diff` before any
-# `config push`, which pushes env-file values too.
+# XXXX.DUMMY.TOKEN.XXXX, which the smoke scripts send. The hosted project's
+# secret is in [remotes.production.auth.captcha] below.
+#
+# Never name this variable SUPABASE_AUTH_CAPTCHA_SECRET: the CLI reads
+# SUPABASE_<PATH> as an override of that key, which beats the [remotes.*]
+# block, so `config push` would send the test secret to the hosted project.
 [auth.captcha]
 enabled = true
 provider = "turnstile"
-secret = "env(SUPABASE_AUTH_CAPTCHA_SECRET)"
+secret = "env(AUTH_CAPTCHA_SECRET)"
 
 [auth.email]
 # Allow/disallow the email provider. When false, users can't sign up or sign in with email.
@@ -471,3 +474,31 @@ enabled = true
 [functions.admin-users]
 enabled = true
 verify_jwt = true
+
+# The hosted project (phase 9). The CLI merges this block over everything
+# above when it targets this ref (`config diff`, `config push`); what isn't
+# listed here is the same as locally. Always read `npx supabase config diff`
+# before a push.
+[remotes.production]
+project_id = "tgwshauhfpvkeunwxfty"
+
+[remotes.production.auth]
+# PLACEHOLDER until the Vercel project exists (phase 9, step 7): the site's
+# production domain. The email templates build their links from it.
+site_url = "https://CHANGE-ME.vercel.app"
+additional_redirect_urls = ["https://CHANGE-ME.vercel.app/**"]
+
+[remotes.production.auth.captcha]
+# The real Turnstile widget's secret: from the shell, at push time only, never
+# from a file. `config diff` doesn't warn when it's unset; `npm run
+# remote:check` tells a missing, wrong or test secret from the real one.
+secret = "env(PRODUCTION_AUTH_CAPTCHA_SECRET)"
+
+# The hosted project's own values, so that a push doesn't replace them with
+# the local defaults that `supabase init` wrote above.
+[remotes.production.db.pooler]
+default_pool_size = 15
+max_client_conn = 200
+
+[remotes.production.storage.vector]
+enabled = false

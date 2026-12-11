@@ -1454,7 +1454,7 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
        - `supabase/.env.example`: the same line, tracked
        - then `npm run db:stop && npm run db:start`
      - **CI's `db` job** starts the stack, so give it the same test secret as a job `env` (it's public).
-     - **Phase 9 warning:** `supabase config push` pushes values from `.env.local` too. Run `supabase config diff` first, and set the real secret for the remote project.
+     - **Phase 9 warning:** `supabase config push` pushes values from `.env.local` too. Run `supabase config diff` first, and set the real secret for the remote project. *(Phase 9, step 1 renamed the variable to `AUTH_CAPTCHA_SECRET`: a `SUPABASE_*` name overrides the production block.)*
      - **Captcha now guards every password sign-in, sign-up, reset and resend.** Each needs `options: { captchaToken }`.
        - **The smoke scripts:** `auth-smoke`, `rls-smoke` and `logic-smoke` send the test token `XXXX.DUMMY.TOKEN.XXXX`
        - **The admin's login (phase 8)** needs the widget too; noted there
@@ -1989,17 +1989,18 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
 - **Vercel docs (Context7 `/websites/vercel`):**
   - **Regions:** Hobby may pick any single region, with `"regions": ["dub1"]` in `vercel.json`. Static files go to every region anyway.
   - **Cron:** Hobby runs crons once a day, within the scheduled hour. The `crons` key in `vercel.json` is still documented: the docs moved under "Schedules", and the key is unchanged.
-  - **Monorepo:** each project has its own Root Directory. "Skip unaffected projects" needs npm workspaces, which we don't use. Instead, `ignoreCommand: "git diff --quiet HEAD^ HEAD ./"` in each `vercel.json` skips a build when nothing in that folder changed (exit 0 = skip).
+  - **Monorepo:** each project has its own Root Directory. "Skip unaffected projects" needs npm workspaces, which we don't use. Instead, an `ignoreCommand` in each `vercel.json` skips a build when nothing in that folder changed since the last successful deploy (`VERCEL_GIT_PREVIOUS_SHA`; exit 0 = skip, 1 = build). `VERCEL_ENV` is available there.
 - **Next 16.4.6 docs (`node_modules/next/dist/docs`):**
   - Next detects the workspace root from the nearest lockfile. The repo has two (`/` and `frontend/`), hence phase 5's warning.
   - `turbopack.root` and `outputFileTracingRoot` pin it.
   - `output: "standalone"` is for self-hosting only.
 - **The admin uses react-admin's hash router** (`#/products/…`), so its static deploy needs no SPA rewrite.
+- **Settled in step 1 (2026-12-11, CLI 3.5.0, read-only `config diff`):**
+  - the templates' and notifications' subjects are in the diff, and the CLI's source uploads each `content_path` file's HTML
+  - `auth.rate_limit.email_sent` is "unmanaged": a push leaves it alone
 - **Not verified yet:**
-  - whether `config push` covers the email templates and the security notifications on the hosted project, or lists them as "unmanaged" (step 7: read the diff)
-  - whether the built-in mailer's `email_sent = 2` can be pushed, or is refused without custom SMTP
+  - that the templates' HTML arrives (the diff lists only subjects): step 8's emails show it
   - whether a daily REST call counts as activity against pausing (watch the dashboard for a week)
-  - whether `VERCEL_ENV` is set for the Ignored Build Step (step 6: a preview build should be skipped)
 
 **Concepts:**
 - **Two Vercel projects, one repo.**
@@ -2050,14 +2051,14 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
    - **`admin/vercel.json`:** add the same `ignoreCommand`. Keep the headers.
      - Skip builds for anything but production, and for commits that don't touch the folder:
        ```json
-       "ignoreCommand": "[ \"$VERCEL_ENV\" != \"production\" ] || git diff --quiet HEAD^ HEAD ./"
+       "ignoreCommand": "[ \"$VERCEL_ENV\" != \"production\" ] || git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . || exit 1"
        ```
      - Exit 0 skips the build. This also avoids preview deployments, which would need their own Turnstile hostnames and redirect URLs.
    - **The import against the remote project:**
      - add the root script `"import:remote": "node --env-file=scripts/import/.env.remote scripts/import/import.ts --remote"`
      - `scripts/import/.env.remote` is git-ignored by `.env*`. `.env.example` documents both files.
    - **`scripts/remote-check.mjs` + `"remote:check"`:** read-only probes of the deployed system (step 8).
-     - **Inputs:** `REMOTE_SUPABASE_URL`, `REMOTE_PUBLISHABLE_KEY`, `SITE_URL` and `ADMIN_URL`, from the shell. All are public values: no secret key, ever.
+     - **Inputs:** `REMOTE_SUPABASE_URL`, `REMOTE_PUBLISHABLE_KEY`, `SITE_URL` and `ADMIN_URL`, from `scripts/.env.remote` (copy `scripts/.env.example`). All are public values: no secret key, ever. Without the two app URLs, their checks are skipped.
      - **Every probe must be refused or answer as listed:**
        - **as anon, through PostgREST:** `profiles`, `customer_order`, `order_item`, `contact_submission`, `audit_log` and every `admin_*` view return no rows (or 401/403)
        - **RPCs as anon:** `place_order`, `submit_contact`, `hit_rate_limit` and `prune_audit_log` → permission denied; `admin_dashboard` → `FORBIDDEN`
@@ -2069,7 +2070,20 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
        - **The admin:** `/` answers 200 with the `Content-Security-Policy` from `vercel.json`
      - **Output:** status codes and pass/fail only, never row contents (personal data).
    - **Done when:** CI is green and the commit is pushed.
-   - Claude can write this step on request; the steps after it need your accounts.
+   - **✅ Done (2026-12-11)**, implemented by Claude at the user's request, tested on the local stack. Nothing remote was written.
+     - **CLI 3.5.0**, not 3.6.0 (a day old then). `db:test` 461/461, `db lint` clean, generated types unchanged.
+     - **The captcha variable is `AUTH_CAPTCHA_SECRET`.** The risk was real: in a scratch copy, a `SUPABASE_AUTH_SITE_URL` in `.env.local` beat the production block in `config diff`.
+     - **`[remotes.production]`** also pins two hosted values that a push would have replaced with `supabase init`'s local defaults: the pooler (`max_client_conn` 200 → 100, `default_pool_size` 15 → 20) and `storage.vector` (off → on).
+     - **Next:** no `standalone`; the root is pinned, and the two-lockfiles warning is gone.
+     - **`ignoreCommand` compares with the last successful deploy,** not `HEAD^`: pushing several commits at once would have skipped a deploy when only an earlier one touched the folder. Redeploying by hand (after an env change): untick "Use project's Ignore Build Step".
+     - **`import:remote` requires verified TLS** (new: `scripts/import/lib/target.ts`, 5 tests). `pg` connects unencrypted by default, and the pooler accepts that: names, addresses and password hashes would have crossed the internet in plain text. It also refuses `--remote` with local settings, and a database and an API from different places.
+     - **`remote:check`:** 19 checks, 11 without the app URLs.
+       - On the normal local setup it fails 4, each naming a test key.
+       - On a production-like one (another site key, and Cloudflare's always-refusing secret) it passes 19.
+       - With the production secret unset, it says so.
+       - Beyond the plan: the bundles hold no secret key and no test site key; the private schema isn't exposed; anon can't write; `/auth/confirm` stays on the site.
+     - **Regression:** `auth` 17, `functions` 8, `site` 22 smokes; site Jest 199, admin Vitest 94, import tests 56.
+     - **Noticed, not changed:** right after `db:start`, Auth may send its first email with the English default text, because it loads our templates before the gateway listens. `auth:smoke` then fails at step 4; run it again. Local only.
 
 2. **Database: migrations and tests on the empty remote.**
    - `npx supabase migration list --remote` lists 23 local migrations and none remote.
@@ -2086,7 +2100,8 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
      - **or one of production**, if the live site's current content and customers are wanted
      - Either way, the file goes in `scripts/import/data/` (I1). It holds personal data: never commit or paste it.
    - **`scripts/import/.env.remote`:**
-     - `TARGET_DATABASE_URL`: the **session pooler** string (Dashboard → Connect). Free projects' direct host is IPv6-only.
+     - `TARGET_DATABASE_URL`: the **session pooler** string (Dashboard → Connect), ending in `?sslmode=verify-full&sslrootcert=scripts/import/data/prod-ca-2021.crt`. Free projects' direct host is IPv6-only.
+     - **The certificate:** Dashboard → Database settings → SSL configuration; save it in `scripts/import/data/` (git-ignored). The import refuses to start without it.
      - `SUPABASE_URL`: `https://tgwshauhfpvkeunwxfty.supabase.co`
      - `SUPABASE_SECRET_KEY`: a **new** secret key named `import` (Dashboard → API Keys); delete it in step 9
      - `SUPABASE_PUBLISHABLE_KEY`: for the anon checks
@@ -2137,7 +2152,7 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
      - make sure the Turnstile hostnames match them
      - **Deployment Protection** (Hobby default) guards preview and per-deployment URLs only; the production domains are public
    - **Cron:** Settings → Cron Jobs lists `/api/keep-alive` daily at 06:00 UTC. "Run" it once; the logs show 204.
-   - **Check the skip:** a commit that touches only `docs/` deploys neither project. A push to another branch shows "Ignored Build Step" (so `VERCEL_ENV` works there).
+   - **Check the skip:** a commit that touches only `docs/` deploys neither project, and neither does a push to another branch (both show as Canceled).
 
 7. **Auth settings on the remote project.**
    - Put the real site domain into `[remotes.production.auth]` (step 1) and commit.
@@ -2149,11 +2164,12 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
      - expected `update`s: `site_url`, the redirect URLs, `jwt_expiry` 900, the password and email settings, the hook (`pg-functions://postgres/private/custom_access_token_hook`, which exists since step 2), the templates and subjects, the notifications
      - anything under "unmanaged" is set by hand in the Dashboard (Authentication → Emails / URL configuration)
      - nothing about SMTP (S15 addendum)
-     - the masked note lists the captcha secret
+     - the masked note lists the captcha secret. It looks the same when the variable is **unset**, so check first: `[ -n "$PRODUCTION_AUTH_CAPTCHA_SECRET" ] && echo set`
+     - on 2026-12-11 it listed 22 changes, all in `auth`; nothing under `db` or `storage` should appear
    - `npx supabase config push`, then `unset PRODUCTION_AUTH_CAPTCHA_SECRET`.
    - **Check:**
      - **Dashboard → Authentication:** Site URL, the hook enabled, Turnstile on, Confirm email on, minimum password length 8
-     - **`npm run remote:check`:** its captcha probe must be refused for the captcha. Refused for the credentials instead means the test secret got there: push again with the variable set.
+     - **`npm run remote:check`:** its captcha check passes only with a working real secret. It says whether the captcha is off, has the test secret, or has a missing or wrong one; if so, push again with the variable set.
    - **Email budget** (built-in mailer): 2 an hour for the whole project, and only to the Supabase organization's team addresses. Plan step 8's sign-up and reset tests inside that.
 
 8. **Checks on the live URLs.**

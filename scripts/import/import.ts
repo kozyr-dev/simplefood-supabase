@@ -2,7 +2,8 @@
 // container, scripts/import/source.mjs) into a Supabase project, keeping
 // every id, then checks the copy against the source.
 //
-//   npm run import -- [--dry-run] [--replace] [--check] [--uploads <dir>] [--remote]
+//   npm run import -- [--dry-run] [--replace] [--check] [--uploads <dir>]
+//   npm run import:remote -- …   the hosted project (adds --remote)
 //
 //   --dry-run   pre-flight only: everything is inserted in a transaction that
 //               is rolled back; nothing is written anywhere
@@ -12,8 +13,9 @@
 //   --uploads   the folder with the files (default api/uploads)
 //   --remote    allow a target that isn't this machine (phase 9)
 //
-// Settings: scripts/import/.env.local (see .env.example). Prints counts, ids
-// and warnings only: never names, emails, phones, addresses or text.
+// Settings: scripts/import/.env.local, or .env.remote for import:remote (see
+// .env.example). Prints counts, ids and warnings only: never names, emails,
+// phones, addresses or text.
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -30,6 +32,7 @@ import {
   type SourceData,
   type Table,
 } from './lib/map.ts';
+import { refuseTarget } from './lib/target.ts';
 import { buildUploadMap, type SourceMedia } from './lib/uploads.ts';
 
 // Timestamps as Postgres prints them: a JS Date would drop the microseconds.
@@ -51,12 +54,8 @@ const { values: args } = parseArgs({
 
 function env(name: string): string {
   const value = process.env[name]?.trim();
-  if (!value) throw new Error(`${name} is not set (scripts/import/.env.local)`);
+  if (!value) throw new Error(`${name} is not set (see scripts/import/.env.example)`);
   return value;
-}
-
-function isLocal(url: string): boolean {
-  return ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(new URL(url).hostname);
 }
 
 type Column = { name: string; type: string };
@@ -508,11 +507,8 @@ async function checks(
 async function main(): Promise<void> {
   const supabaseUrl = env('SUPABASE_URL').replace(/\/+$/, '');
   const targetUrl = env('TARGET_DATABASE_URL');
-  if (!args.remote && !(isLocal(targetUrl) && isLocal(supabaseUrl))) {
-    throw new Error(
-      'the target is not this machine: pass --remote to import into a remote project (phase 9)',
-    );
-  }
+  const refused = refuseTarget(targetUrl, supabaseUrl, args.remote);
+  if (refused) throw new Error(refused);
   const uploadsDir = resolve(args.uploads);
 
   const source = new pg.Client({ connectionString: env('SOURCE_DATABASE_URL') });

@@ -16,7 +16,9 @@
     "logic:smoke": "node scripts/logic-smoke.mjs",
     "site:smoke": "node scripts/site-smoke.mjs",
     "functions:smoke": "node scripts/functions-smoke.mjs",
+    "remote:check": "node --env-file-if-exists=scripts/.env.remote scripts/remote-check.mjs",
     "import": "node --env-file=scripts/import/.env.local scripts/import/import.ts",
+    "import:remote": "node --env-file=scripts/import/.env.remote scripts/import/import.ts --remote",
     "import:source:up": "node scripts/import/source.mjs up",
     "import:source:down": "node scripts/import/source.mjs down",
     "import:test": "node --test 'scripts/import/lib/*.test.ts'",
@@ -28,7 +30,7 @@
     "@types/pg": "8.23.1",
     "pg": "8.23.1",
     "prettier": "^3.9.10",
-    "supabase": "3.2.0",
+    "supabase": "3.5.0",
     "typescript": "5.9.3"
   }
 }
