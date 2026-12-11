@@ -483,16 +483,33 @@ verify_jwt = true
 project_id = "tgwshauhfpvkeunwxfty"
 
 [remotes.production.auth]
-# PLACEHOLDER until the Vercel project exists (phase 9, step 7): the site's
-# production domain. The email templates build their links from it.
-site_url = "https://CHANGE-ME.vercel.app"
-additional_redirect_urls = ["https://CHANGE-ME.vercel.app/**"]
+# The site's production domain. The email templates build their links from it.
+site_url = "https://simplefood-supabase.vercel.app"
+additional_redirect_urls = ["https://simplefood-supabase.vercel.app/**"]
 
 [remotes.production.auth.captcha]
 # The real Turnstile widget's secret: from the shell, at push time only, never
 # from a file. `config diff` doesn't warn when it's unset; `npm run
 # remote:check` tells a missing, wrong or test secret from the real one.
 secret = "env(PRODUCTION_AUTH_CAPTCHA_SECRET)"
+
+# Auth's emails go through Resend. Supabase's Free plan refuses custom email
+# templates with its built-in mailer (the plan's S15 addendum 2), and ours are
+# required: their links go to the site's /auth/confirm. Resend's test sender
+# only delivers to the Resend account's own address. The API key comes from the
+# shell, at push time only, like the captcha secret. Locally: Mailpit, as before.
+[remotes.production.auth.email.smtp]
+enabled = true
+host = "smtp.resend.com"
+port = 465
+user = "resend"
+pass = "env(PRODUCTION_AUTH_SMTP_PASSWORD)"
+admin_email = "onboarding@resend.dev"
+sender_name = "SimpleFood"
+
+# Sent only together with a custom SMTP sender; 2 is the built-in mailer's limit.
+[remotes.production.auth.rate_limit]
+email_sent = 30
 
 # The hosted project's own values, so that a push doesn't replace them with
 # the local defaults that `supabase init` wrote above.

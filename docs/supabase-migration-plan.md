@@ -173,6 +173,11 @@ simplefood/                     one git repo (new), GitHub
 
   Switching to a custom SMTP sender later is a settings change, not a code change.
 
+- **S15 addendum 2 (2026-12-11): Auth emails go through Resend's SMTP too.** The first `config push` was refused: the Free plan no longer accepts custom templates with the built-in mailer (`entitlement_required`, `auth.email_templates`). The site needs its own templates, because their links go to `/auth/confirm`. This replaces the limits above:
+  - Auth emails reach **only the Resend account's own address** (`onboarding@resend.dev` is a test sender), instead of the team members' addresses
+  - **30 emails per hour** instead of 2
+  - a verified domain in Resend would lift the address limit: only `admin_email` changes, plus a DNS record (I4)
+
   **Order and contact emails** (decided by the user, 2026-12-01: phase 5's **option (a) with Resend**):
   - **Shop notifications only** (new order, contact message), through Resend's SMTP, to the shop's inbox. With Resend's test sender (`onboarding@resend.dev`), that inbox must be the Resend account's own address.
   - **No customer confirmations in production** (`MAIL_CUSTOMER_COPIES=false`): without a verified domain no provider can reach customers. The checkout success page shows the order.
@@ -2177,17 +2182,18 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
      ```sh
      read -rs PRODUCTION_AUTH_CAPTCHA_SECRET && export PRODUCTION_AUTH_CAPTCHA_SECRET
      ```
+   - The same way, read a Resend API key (sending access, its own key named `supabase-auth`) into `PRODUCTION_AUTH_SMTP_PASSWORD` (S15 addendum 2).
    - `npx supabase config diff`. Read every line:
      - expected `update`s: `site_url`, the redirect URLs, `jwt_expiry` 900, the password and email settings, the hook (`pg-functions://postgres/private/custom_access_token_hook`, which exists since step 2), the templates and subjects, the notifications
      - anything under "unmanaged" is set by hand in the Dashboard (Authentication → Emails / URL configuration)
-     - nothing about SMTP (S15 addendum)
-     - the masked note lists the captcha secret. It looks the same when the variable is **unset**, so check first: `[ -n "$PRODUCTION_AUTH_CAPTCHA_SECRET" ] && echo set`
-     - on 2026-12-11 it listed 22 changes, all in `auth`; nothing under `db` or `storage` should appear
-   - `npx supabase config push`, then `unset PRODUCTION_AUTH_CAPTCHA_SECRET`.
+     - `auth.email.smtp` (Resend) and `auth.rate_limit.email_sent` 30 (S15 addendum 2)
+     - the masked note lists the captcha secret and the SMTP password. It looks the same when a variable is **unset**, so check both first: `[ -n "$PRODUCTION_AUTH_CAPTCHA_SECRET" ] && [ -n "$PRODUCTION_AUTH_SMTP_PASSWORD" ] && echo set`
+     - on 2026-12-11 it listed 29 changes, all in `auth`; nothing under `db` or `storage` should appear
+   - `npx supabase config push`, then `unset PRODUCTION_AUTH_CAPTCHA_SECRET PRODUCTION_AUTH_SMTP_PASSWORD`.
    - **Check:**
      - **Dashboard → Authentication:** Site URL, the hook enabled, Turnstile on, Confirm email on, minimum password length 8
      - **`npm run remote:check`:** its captcha check passes only with a working real secret. It says whether the captcha is off, has the test secret, or has a missing or wrong one; if so, push again with the variable set.
-   - **Email budget** (built-in mailer): 2 an hour for the whole project, and only to the Supabase organization's team addresses. Plan step 8's sign-up and reset tests inside that.
+   - **Email budget:** 30 an hour, and only to the Resend account's own address. Use that address for step 8's sign-up and reset tests.
 
 8. **Checks on the live URLs.**
    - **`npm run remote:check`:** every probe passes.
@@ -2195,7 +2201,7 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
      - the homepage, the catalog, a product, the blog, a content page with the imported images (served through `/_next/image`)
      - **as a guest:** place an order. The success page shows it, and the shop inbox gets the Resend email.
      - **signed in as your imported account** (its old password): place an order, then see it under "My orders"
-     - **sign-up with your own (team) address:**
+     - **sign-up with your Resend account's address:**
        - the Ukrainian email arrives
        - its link goes to `https://<site>.vercel.app/auth/confirm…`, never a supabase.co link
        - it ends signed in on `/account`
