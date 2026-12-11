@@ -195,7 +195,7 @@ All S1–S17 decisions were confirmed by the user on 2026-11-20.
   - which Postgres version new Supabase projects get (S14)
   - whether Auth accepts v7 user ids (S14)
   - ~~the exact names of the "secure password change" and security-notification email settings (S8)~~ checked in phase 2: `secure_password_change`, `require_current_password`, `[auth.email.notification.password_changed|email_changed]`
-  - Vercel Hobby limits: cron frequency, the function region setting and image-optimization quota (S2, S10)
+  - ~~Vercel Hobby limits: cron frequency, the function region setting and image-optimization quota (S2, S10)~~ checked in phases 5 and 9: daily crons within the hour, any single region via `regions`, 5,000 image transformations a month
   - the `ra-supabase-core` provider options and how it handles views and RPCs (phase 8)
 
 ## Data model changes (vs. `api/src/database/migrations`)
@@ -1962,23 +1962,253 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
 
 ### 9. Deploy (new domain, no cutover: S17)
 
-1. **Vercel projects** (new, I3):
-   - `simplefood-supabase` (root `frontend/`, region `dub1`), giving `<name>.vercel.app`
-   - `simplefood-supabase-admin` (root `admin/`, static Vite build)
+**Goal:** the site and the admin run on their own Vercel domains, against the remote Supabase project. The remote project holds the migrations, the Edge Function, the auth settings and the imported data. The original site keeps running, untouched (I1–I4).
 
-   Env vars:
-   - `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
-   - `SUPABASE_SECRET_KEY` (server only)
-   - `MAIL_ENABLED=true`, `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=465`, `SMTP_SECURE=true`, `SMTP_USER=resend`, `SMTP_PASSWORD` (a Resend API key), `MAIL_FROM=onboarding@resend.dev`, `MAIL_NOTIFY_TO` (the Resend account's address), `MAIL_CUSTOMER_COPIES=false` (S15)
-   - `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET` and `CRON_SECRET` (the real widget's keys; add the Vercel domains to its hostnames)
-2. **Remote setup:**
-   - `supabase db push`
-   - `supabase functions deploy admin-users`
-   - set the auth settings on the remote project (phase 2's `config.toml`): Site URL = the Vercel URL, redirect URLs, hook, templates and Turnstile; no SMTP (S15 addendum)
-   - **Captcha:** the real Turnstile secret, never the test one from `supabase/.env.local`. Run `supabase config diff` before any `config push`: CLI v3 pushes values from the env files too (phase 7, step 7)
-3. **Import (phase 6)** into the remote project, from the dump file and `api/uploads/`.
-4. **Check on the Vercel URL:** sign in as an imported customer, place an order (guest and customer), reset a password, and edit content in the admin as an editor.
-5. **Done when:** the new site runs on its own domain, the checks pass, and the original site still works unchanged.
+**Scope:**
+- **Repo:** small changes (step 1), committed before anything goes out.
+- **Accounts:** Supabase, Vercel, Cloudflare Turnstile and Resend. Only you can work in their dashboards, and only you hold their secrets.
+- **Every remote write is outward-facing:** `db push`, `functions deploy`, `config push`, the import, and the Vercel projects. Run each one yourself, or confirm it before Claude runs it.
+
+**Checked (2026-12-02):**
+- **The remote project, read-only (MCP and its public JWKS):**
+  - no migrations and no Edge Functions yet
+  - the JWT signing key is **ES256** (asymmetric). `withSupabase({ auth: 'user' })` needs that, since it rejects HS256 tokens.
+- **Supabase CLI** (installed 3.2.0; npm `latest` 3.5.0; Context7 `/supabase/cli`, plus `--help` of the installed CLI):
+  - **In v3, `db push` and `test db` target the local database by default.** Pass `--remote` for the linked project. Hosted writes ask once (default No), or take `--yes`.
+  - `supabase test db --remote` enables pgTAP on the remote database for the run and drops it afterwards. Every test file here runs in `begin … rollback`.
+  - `functions deploy [name]` reads `[functions.<name>]` from `config.toml`. `--use-api` bundles without Docker.
+  - `config diff` is read-only. **Secrets are never compared**: they appear only in a "masked" note.
+  - `config push` shows the diff, then asks once. Properties the file doesn't declare stay unchanged.
+  - **`[remotes.<name>]`** with `project_id = "<ref>"` is merged over the base config whenever that project is the target, e.g. `[remotes.production.auth] site_url = …`.
+  - **Value order: flag > shell env > project `.env*` files > `config.toml` (the matched `[remotes.*]` block over the base) > default.**
+  - **A variable named `SUPABASE_<PATH>` overrides that config key.** Our `SUPABASE_AUTH_CAPTCHA_SECRET` in `supabase/.env.local` is exactly the override for `auth.captcha.secret`. So it beats any `[remotes.production]` block, and **`config push` would send the public test secret to production.** A test secret there accepts any token, so captcha would silently stop protecting anything. Step 1 renames the variable.
+  - **An unset `env(NAME)` keeps the literal text `env(NAME)`.** Never push with the production variable unset (step 7 checks).
+- **Supabase docs (Context7):**
+  - The hosted `verify_jwt` check accepts user JWTs signed with the new asymmetric keys, so `admin-users` keeps `verify_jwt = true`.
+  - Hosted functions get `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEYS` and `SUPABASE_SECRET_KEYS` by themselves, so `admin-users` needs no secrets.
+- **Vercel docs (Context7 `/websites/vercel`):**
+  - **Regions:** Hobby may pick any single region, with `"regions": ["dub1"]` in `vercel.json`. Static files go to every region anyway.
+  - **Cron:** Hobby runs crons once a day, within the scheduled hour. The `crons` key in `vercel.json` is still documented: the docs moved under "Schedules", and the key is unchanged.
+  - **Monorepo:** each project has its own Root Directory. "Skip unaffected projects" needs npm workspaces, which we don't use. Instead, `ignoreCommand: "git diff --quiet HEAD^ HEAD ./"` in each `vercel.json` skips a build when nothing in that folder changed (exit 0 = skip).
+- **Next 16.4.6 docs (`node_modules/next/dist/docs`):**
+  - Next detects the workspace root from the nearest lockfile. The repo has two (`/` and `frontend/`), hence phase 5's warning.
+  - `turbopack.root` and `outputFileTracingRoot` pin it.
+  - `output: "standalone"` is for self-hosting only.
+- **The admin uses react-admin's hash router** (`#/products/…`), so its static deploy needs no SPA rewrite.
+- **Not verified yet:**
+  - whether `config push` covers the email templates and the security notifications on the hosted project, or lists them as "unmanaged" (step 7: read the diff)
+  - whether the built-in mailer's `email_sent = 2` can be pushed, or is refused without custom SMTP
+  - whether a daily REST call counts as activity against pausing (watch the dashboard for a week)
+  - whether `VERCEL_ENV` is set for the Ignored Build Step (step 6: a preview build should be skipped)
+
+**Concepts:**
+- **Two Vercel projects, one repo.**
+  - **The site** (`frontend/`): Next on Vercel functions in `dub1`, next to the database in eu-west-1.
+  - **The admin** (`admin/`): static files only (Vite's `dist/`).
+  - Both deploy on every push to `main` that touches their folder, through Vercel's Git integration.
+- **Build-time vs. runtime env:**
+  - `NEXT_PUBLIC_*` and `VITE_*` are inlined into the bundles at build time, so changing one needs a redeploy.
+  - The server-only secrets (`SUPABASE_SECRET_KEY`, `TURNSTILE_SECRET`, `CRON_SECRET`, `SMTP_PASSWORD`) are read at runtime and never reach a bundle.
+- **One config file, two targets.**
+  - `config.toml` describes the local stack.
+  - The `[remotes.production]` block holds what differs on the hosted project: the site URL, the redirect URLs and the captcha secret's variable.
+  - `config diff` shows what a push would change, and secrets are the part it can't show.
+- **The seed never goes remote.**
+  - `supabase/seed.sql` holds test accounts with known passwords (`admin@example.com` / `password123`).
+  - `db push` seeds nothing unless given `--include-seed`. **Never pass it.**
+- **Remote data comes only from the import** (phase 6), from a dump file and the uploads copy (I1).
+
+**Steps:**
+
+1. **Repo changes (one commit before any remote step):**
+   - **CLI pin:** `supabase` 3.2.0 → **3.5.0** in the root `package.json` (`npm i -D -E supabase@3.5.0`). The `--remote` and `[remotes]` behaviour above was read from current docs. Re-run `npm run db:test` locally.
+   - **Rename the captcha variable** so it can't act as a `SUPABASE_*` override:
+     - `config.toml` `[auth.captcha]`: `secret = "env(AUTH_CAPTCHA_SECRET)"`
+     - `supabase/.env.example`, your `supabase/.env.local` and CI's `db` job `env`: `AUTH_CAPTCHA_SECRET=1x0000000000000000000000000000000AA`
+     - then `npm run db:stop && npm run db:start`, and `npm run auth:smoke` still passes
+   - **`config.toml`, the production block** (fill in the site domain in step 7, when you know it):
+     ```toml
+     # The hosted project (phase 9). Merged over the settings above when the
+     # CLI targets this ref; everything not listed here is the same.
+     [remotes.production]
+     project_id = "tgwshauhfpvkeunwxfty"
+
+     [remotes.production.auth]
+     site_url = "https://<site>.vercel.app"
+     additional_redirect_urls = ["https://<site>.vercel.app/**"]
+
+     [remotes.production.auth.captcha]
+     # The real widget's secret, from the shell at push time only (step 7).
+     secret = "env(PRODUCTION_AUTH_CAPTCHA_SECRET)"
+     ```
+     - **Templates:** they use `{{ .SiteURL }}`, so their links point at the Vercel site once `site_url` is pushed.
+     - **The project ref is already public** (`admin/vercel.json`'s CSP), so committing it reveals nothing new.
+   - **`frontend/next.config.ts`:**
+     - delete `output: "standalone"` and its comment
+     - pin the root: `turbopack: { root: __dirname }` and `outputFileTracingRoot: __dirname`. The file uses `module.exports`, so `__dirname` is defined. Check that `npm run build` no longer warns about the inferred workspace root.
+   - **`frontend/vercel.json`:** add `"regions": ["dub1"]` and an `ignoreCommand` (below). Keep the cron.
+   - **`admin/vercel.json`:** add the same `ignoreCommand`. Keep the headers.
+     - Skip builds for anything but production, and for commits that don't touch the folder:
+       ```json
+       "ignoreCommand": "[ \"$VERCEL_ENV\" != \"production\" ] || git diff --quiet HEAD^ HEAD ./"
+       ```
+     - Exit 0 skips the build. This also avoids preview deployments, which would need their own Turnstile hostnames and redirect URLs.
+   - **The import against the remote project:**
+     - add the root script `"import:remote": "node --env-file=scripts/import/.env.remote scripts/import/import.ts --remote"`
+     - `scripts/import/.env.remote` is git-ignored by `.env*`. `.env.example` documents both files.
+   - **`scripts/remote-check.mjs` + `"remote:check"`:** read-only probes of the deployed system (step 8).
+     - **Inputs:** `REMOTE_SUPABASE_URL`, `REMOTE_PUBLISHABLE_KEY`, `SITE_URL` and `ADMIN_URL`, from the shell. All are public values: no secret key, ever.
+     - **Every probe must be refused or answer as listed:**
+       - **as anon, through PostgREST:** `profiles`, `customer_order`, `order_item`, `contact_submission`, `audit_log` and every `admin_*` view return no rows (or 401/403)
+       - **RPCs as anon:** `place_order`, `submit_contact`, `hit_rate_limit` and `prune_audit_log` → permission denied; `admin_dashboard` → `FORBIDDEN`
+       - **Storage:** an upload to `media` is refused, and one imported image is public with `max-age=31536000`
+       - **`get_page`:** `home` returns sections; a draft (if any) returns nothing
+       - **Captcha:** a password sign-in with the test token `XXXX.DUMMY.TOKEN.XXXX` is **refused for the captcha**, not for the credentials. That proves the remote holds the real secret, which rejects the dummy token.
+       - **`admin-users`:** `POST` without a token → 401
+       - **The site:** `/` and one product page answer 200 with Storage image URLs; `/api/keep-alive` without the secret → 401; `/api/orders` without a captcha → 400
+       - **The admin:** `/` answers 200 with the `Content-Security-Policy` from `vercel.json`
+     - **Output:** status codes and pass/fail only, never row contents (personal data).
+   - **Done when:** CI is green and the commit is pushed.
+   - Claude can write this step on request; the steps after it need your accounts.
+
+2. **Database: migrations and tests on the empty remote.**
+   - `npx supabase migration list --remote` lists 23 local migrations and none remote.
+   - `npx supabase db push --remote --dry-run`, then `npx supabase db push --remote`.
+     - **Never `--include-seed`.**
+     - It asks for the database password, or reads `SUPABASE_DB_PASSWORD` from the shell.
+   - `npx supabase test db --remote`: all **461** pass on the empty database. The tests roll back, and pgTAP is removed afterwards.
+   - **Advisors:** MCP `get_advisors` (security and performance), carried over from phases 1 and 3. Fix any real finding in a new migration, locally first.
+   - **Types:** `npm run db:types` from the local stack still matches. The remote has the same migrations, so nothing changes.
+
+3. **Import (phase 6) into the remote project.**
+   - **The source (your decision):**
+     - **a fresh dump of the local Nest database** (as in phase 6)
+     - **or one of production**, if the live site's current content and customers are wanted
+     - Either way, the file goes in `scripts/import/data/` (I1). It holds personal data: never commit or paste it.
+   - **`scripts/import/.env.remote`:**
+     - `TARGET_DATABASE_URL`: the **session pooler** string (Dashboard → Connect). Free projects' direct host is IPv6-only.
+     - `SUPABASE_URL`: `https://tgwshauhfpvkeunwxfty.supabase.co`
+     - `SUPABASE_SECRET_KEY`: a **new** secret key named `import` (Dashboard → API Keys); delete it in step 9
+     - `SUPABASE_PUBLISHABLE_KEY`: for the anon checks
+   - **Run it:**
+     - `npm run import:source:up`
+     - `npm run import:remote -- --dry-run`: no failures; S14's v7 user ids are accepted (otherwise use the remap fallback)
+     - `npm run import:remote`: every check passes
+     - `npm run import:source:down`
+   - **Then:**
+     - **Your admin account** is the imported one, with your old password. The seed's accounts don't exist remotely.
+     - **The audit log** starts with the import's rows, without an actor.
+
+4. **Edge Function.**
+   - `npx supabase functions deploy admin-users`. `verify_jwt = true` comes from `config.toml`.
+   - Run `MCP list_edge_functions`: it should list `admin-users`, active.
+   - A `POST` without a token → 401. The full check comes from the admin (step 8).
+
+5. **Keys and accounts (new ones only, I3):**
+   - **Supabase:** a secret key named `vercel-site` (Dashboard → API Keys), for the site's `SUPABASE_SECRET_KEY`. The publishable key is the default one.
+   - **Cloudflare Turnstile:** a widget (managed mode) with the hostnames `localhost`, `<site>.vercel.app` and `<admin>.vercel.app`.
+     - Vercel domains come from the project names, so check the names are free in step 6, then add them here.
+     - One widget serves both apps. Its site key is public; its secret goes into Vercel and the Supabase captcha (step 7), and nowhere else.
+   - **Resend** (S15 addendum, option (a)):
+     - an account with your own address, and an API key with "sending access"
+     - `MAIL_FROM=onboarding@resend.dev`; `MAIL_NOTIFY_TO` = the account's address
+   - **`CRON_SECRET`:** `openssl rand -hex 32`.
+   - **Keep everything in a password manager,** never in `info/` or a tracked file.
+
+6. **Vercel projects** (Add New → Project → import `kozyr-dev/simplefood-supabase`):
+   - **Deploy only from Git.** Never `vercel deploy` from this folder: the CLI uploads the working tree, and `frontend/.env` belongs to the original project (I3).
+   - **The site:**
+     - **Project:** `simplefood-supabase` (or any free name), Root Directory `frontend`, framework Next.js, Node.js **24.x**
+     - **Production env:**
+       - `NEXT_PUBLIC_SUPABASE_URL` = `https://tgwshauhfpvkeunwxfty.supabase.co`
+       - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` (the `vercel-site` key)
+       - `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET`
+       - `CRON_SECRET`
+       - `MAIL_ENABLED=true`, `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=465`, `SMTP_SECURE=true`, `SMTP_USER=resend`, `SMTP_PASSWORD` (the Resend API key)
+       - `MAIL_FROM=onboarding@resend.dev`, `MAIL_NOTIFY_TO`, `MAIL_CUSTOMER_COPIES=false`
+     - Mark the server-only ones **Sensitive**.
+     - Don't set `MAILPIT_URL` / `MAILPIT_SMTP_PORT`: they're for the local smoke tests only.
+   - **The admin:**
+     - **Project:** `simplefood-supabase-admin`, Root Directory `admin`, framework Vite (build `npm run build`, output `dist`), Node.js **24.x**
+     - **Production env:** `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_TURNSTILE_SITE_KEY`, `VITE_SITE_URL=https://<site>.vercel.app`
+     - All of them are public; nothing secret goes into `VITE_*`.
+   - **After the first deploys:**
+     - note both production domains
+     - make sure the Turnstile hostnames match them
+     - **Deployment Protection** (Hobby default) guards preview and per-deployment URLs only; the production domains are public
+   - **Cron:** Settings → Cron Jobs lists `/api/keep-alive` daily at 06:00 UTC. "Run" it once; the logs show 204.
+   - **Check the skip:** a commit that touches only `docs/` deploys neither project. A push to another branch shows "Ignored Build Step" (so `VERCEL_ENV` works there).
+
+7. **Auth settings on the remote project.**
+   - Put the real site domain into `[remotes.production.auth]` (step 1) and commit.
+   - Read the real Turnstile secret into the shell without echoing it or keeping it in history:
+     ```sh
+     read -rs PRODUCTION_AUTH_CAPTCHA_SECRET && export PRODUCTION_AUTH_CAPTCHA_SECRET
+     ```
+   - `npx supabase config diff`. Read every line:
+     - expected `update`s: `site_url`, the redirect URLs, `jwt_expiry` 900, the password and email settings, the hook (`pg-functions://postgres/private/custom_access_token_hook`, which exists since step 2), the templates and subjects, the notifications
+     - anything under "unmanaged" is set by hand in the Dashboard (Authentication → Emails / URL configuration)
+     - nothing about SMTP (S15 addendum)
+     - the masked note lists the captcha secret
+   - `npx supabase config push`, then `unset PRODUCTION_AUTH_CAPTCHA_SECRET`.
+   - **Check:**
+     - **Dashboard → Authentication:** Site URL, the hook enabled, Turnstile on, Confirm email on, minimum password length 8
+     - **`npm run remote:check`:** its captcha probe must be refused for the captcha. Refused for the credentials instead means the test secret got there: push again with the variable set.
+   - **Email budget** (built-in mailer): 2 an hour for the whole project, and only to the Supabase organization's team addresses. Plan step 8's sign-up and reset tests inside that.
+
+8. **Checks on the live URLs.**
+   - **`npm run remote:check`:** every probe passes.
+   - **Site (browser, console open):**
+     - the homepage, the catalog, a product, the blog, a content page with the imported images (served through `/_next/image`)
+     - **as a guest:** place an order. The success page shows it, and the shop inbox gets the Resend email.
+     - **signed in as your imported account** (its old password): place an order, then see it under "My orders"
+     - **sign-up with your own (team) address:**
+       - the Ukrainian email arrives
+       - its link goes to `https://<site>.vercel.app/auth/confirm…`, never a supabase.co link
+       - it ends signed in on `/account`
+       - afterwards, keep it as a test customer, or delete it in the Supabase dashboard (Authentication → Users)
+     - **password reset** for the same address: the link opens `/reset-password`, and the new password works
+     - **the contact form:** 204, and the shop email arrives
+     - **no console errors or hydration warnings** anywhere
+   - **Admin (browser, console open):**
+     - sign in with the real Turnstile widget
+     - **no CSP violations in the console** while signing in, editing, uploading an image (the `blob:` preview) and showing Storage images
+     - the dashboard counts; edit a product and see it on the site
+     - an order to processing
+     - **upload a real phone photo** (phase 8 left this to you): it's upright, ≤ 2560 px, and has no GPS
+     - **Accounts:**
+       - on **your own** account, "Block" is refused with `OWN_ACCOUNT` (the function is deployed and checks its caller)
+       - "Email a password-reset link" works on the test account from the sign-up check
+     - the audit log names you for these edits
+   - **The original:**
+     - `simplefood.kozyr.info` and its admin still work as before
+     - nothing in this phase touched them (I1–I4)
+   - **Clean up the test data:**
+     - mark the test orders `declined` (they can't be deleted from the admin)
+     - mark the test message handled
+
+9. **Housekeeping.**
+   - **Delete the dump** from `scripts/import/data/` (phase 6) and the `import` secret key (Dashboard → API Keys).
+   - **Keep-alive:** over the next week, check that the cron runs daily (Vercel logs) and the project isn't marked inactive (Supabase dashboard).
+   - **Record the Done block here:**
+     - both URLs
+     - the CLI version
+     - the advisors' result
+     - anything set by hand in the Dashboard (so it can be redone)
+     - the deviations
+   - **Later changes:**
+     - **migrations:** locally first (`db:reset`, `db:test`), then `db push --remote`
+     - **auth settings:** `config diff` then `config push`, with the production captcha variable set
+     - **the function:** `functions deploy`
+     - Vercel redeploys on push.
+
+10. **Done when:**
+    - both apps run on their Vercel domains, against the remote project
+    - `test db --remote` passed (461), and the advisors show nothing unexplained
+    - `remote:check` passes, and every browser check in step 8 is done
+    - the keep-alive cron has run
+    - the dump and the `import` key are deleted
+    - the original site still works unchanged (S17)
 
 ## Verification (whole project)
 
