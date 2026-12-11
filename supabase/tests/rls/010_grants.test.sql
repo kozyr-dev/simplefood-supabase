@@ -154,12 +154,16 @@ from (values
 -- No function in public is callable by PUBLIC except the two role checks
 -- (granted before the defaults closed; the content policies need them for
 -- anon), and none is SECURITY DEFINER (phase 4, step 0).
+-- Event-trigger functions are left out of the next two: calling one directly
+-- never runs its body. The hosted project has one of Supabase's own in public,
+-- rls_auto_enable() (the "automatic RLS" option), both definer and PUBLIC.
 select is(
   array(
     select p.proname::text
     from pg_proc as p
     where p.pronamespace = 'public'::regnamespace
       and has_function_privilege('public', p.oid, 'execute')
+      and p.prorettype <> 'event_trigger'::regtype
     order by 1
   ),
   array['has_role', 'is_staff'],
@@ -170,6 +174,7 @@ select is(
     select p.proname::text
     from pg_proc as p
     where p.pronamespace = 'public'::regnamespace and p.prosecdef
+      and p.prorettype <> 'event_trigger'::regtype
   ),
   array[]::text[],
   'no SECURITY DEFINER function in public'

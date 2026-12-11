@@ -2090,7 +2090,16 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
    - `npx supabase db push --remote --dry-run`, then `npx supabase db push --remote`.
      - **Never `--include-seed`.**
      - It asks for the database password, or reads `SUPABASE_DB_PASSWORD` from the shell.
-   - `npx supabase test db --remote`: all **461** pass on the empty database. The tests roll back, and pgTAP is removed afterwards.
+   - ✅ **Pushed (2026-12-11)** by the user: 23 migrations. Compared with the local database (read-only): the same functions and grants, 28 tables, views and sequences, 60 policies and 34 triggers, all owned by `postgres`; RLS on every table.
+   - **`test db --remote` needs the database password** (Dashboard → Database settings):
+     ```sh
+     read -rs SUPABASE_DB_PASSWORD && export SUPABASE_DB_PASSWORD
+     npx supabase test db --remote
+     unset SUPABASE_DB_PASSWORD
+     ```
+     - All **461** pass on the empty database. The tests roll back, and pgTAP is removed afterwards.
+     - **Without the password, every file fails** with `function plan(integer) does not exist`. The CLI (3.5.0) then connects as a temporary role, `cli_login_postgres`, which has no `search_path`, so it can't find pgTAP in `extensions`. `db push` isn't affected.
+     - **The hosted project has one extra function,** `public.rls_auto_enable()`: Supabase's "automatic RLS" option, run by the event trigger `ensure_rls`. It failed two tests in `010_grants` (no `PUBLIC` execute, no `SECURITY DEFINER` in `public`); they now leave out event-trigger functions, whose body never runs when they're called directly (checked).
    - **Advisors:** MCP `get_advisors` (security and performance), carried over from phases 1 and 3. Fix any real finding in a new migration, locally first.
    - **Types:** `npm run db:types` from the local stack still matches. The remote has the same migrations, so nothing changes.
 
