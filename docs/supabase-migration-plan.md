@@ -2100,11 +2100,16 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
      - All **461** pass on the empty database. The tests roll back, and pgTAP is removed afterwards.
      - **Without the password, every file fails** with `function plan(integer) does not exist`. The CLI (3.5.0) then connects as a temporary role, `cli_login_postgres`, which has no `search_path`, so it can't find pgTAP in `extensions`. `db push` isn't affected.
      - **The hosted project has one extra function,** `public.rls_auto_enable()`: Supabase's "automatic RLS" option, run by the event trigger `ensure_rls`. It failed two tests in `010_grants` (no `PUBLIC` execute, no `SECURITY DEFINER` in `public`); they now leave out event-trigger functions, whose body never runs when they're called directly (checked).
-   - **Advisors:** MCP `get_advisors` (security and performance), carried over from phases 1 and 3. Fix any real finding in a new migration, locally first.
+   - ✅ **Tested (2026-12-11):** `test db --remote` passes, run by the user.
+   - ✅ **Advisors (2026-12-11, before the import):** nothing to fix.
+     - **Security, 2 warnings:** `anon` and `authenticated` may execute `rls_auto_enable()`, Supabase's own event-trigger function (above). Calling it directly never runs its body.
+     - **Security, 1 info:** `private.rate_limit` has RLS and no policies. Intended: only `service_role` uses it.
+     - **Performance, 15 infos:** unused indexes, because the database is empty. They cover foreign keys, the order and post lists and the audit log. Look again after a few weeks of use.
+     - **Health:** clean.
    - **Types:** `npm run db:types` from the local stack still matches. The remote has the same migrations, so nothing changes.
 
 3. **Import (phase 6) into the remote project.**
-   - **The source (your decision):**
+   - **The source (decided by the user, 2026-12-11): the local database's dump,** as in phase 6. The options were:
      - **a fresh dump of the local Nest database** (as in phase 6)
      - **or one of production**, if the live site's current content and customers are wanted
      - Either way, the file goes in `scripts/import/data/` (I1). It holds personal data: never commit or paste it.
@@ -2122,15 +2127,17 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
    - **Then:**
      - **Your admin account** is the imported one, with your old password. The seed's accounts don't exist remotely.
      - **The audit log** starts with the import's rows, without an actor.
+   - ✅ **Done (2026-12-11)**, run by the user from the 1 December dump of the local database: 5 users, 79 files and 270 rows, all checks passed. Auth accepted the v7 user ids, so S14's remap isn't needed.
 
 4. **Edge Function.**
    - `npx supabase functions deploy admin-users`. `verify_jwt = true` comes from `config.toml`.
    - Run `MCP list_edge_functions`: it should list `admin-users`, active.
    - A `POST` without a token → 401. The full check comes from the admin (step 8).
+   - ✅ **Done (2026-12-11):** version 1, active, `verify_jwt` on. `remote:check` now passes 10 of 11; the captcha waits for step 7.
 
 5. **Keys and accounts (new ones only, I3):**
    - **Supabase:** a secret key named `vercel-site` (Dashboard → API Keys), for the site's `SUPABASE_SECRET_KEY`. The publishable key is the default one.
-   - **Cloudflare Turnstile:** a widget (managed mode) with the hostnames `localhost`, `<site>.vercel.app` and `<admin>.vercel.app`.
+   - **Cloudflare Turnstile:** a widget (managed mode) with the hostnames `<site>.vercel.app` and `<admin>.vercel.app`. Not `localhost` (Cloudflare's docs advise against it in production; local development uses the test keys), and never `vercel.app` itself: a hostname covers all its subdomains.
      - Vercel domains come from the project names, so check the names are free in step 6, then add them here.
      - One widget serves both apps. Its site key is public; its secret goes into Vercel and the Supabase captcha (step 7), and nowhere else.
    - **Resend** (S15 addendum, option (a)):
@@ -2140,6 +2147,7 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
    - **Keep everything in a password manager,** never in `info/` or a tracked file.
 
 6. **Vercel projects** (Add New → Project → import `kozyr-dev/simplefood-supabase`):
+   - **Node:** `engines.node` is `24.x` in both `package.json` files. It overrides the project setting, whose default may be newer.
    - **Deploy only from Git.** Never `vercel deploy` from this folder: the CLI uploads the working tree, and `frontend/.env` belongs to the original project (I3).
    - **The site:**
      - **Project:** `simplefood-supabase` (or any free name), Root Directory `frontend`, framework Next.js, Node.js **24.x**
