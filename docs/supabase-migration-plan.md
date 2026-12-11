@@ -2051,7 +2051,7 @@ The site's data layer still calls the Nest API until phase 7, and the types (`Me
    - **`admin/vercel.json`:** add the same `ignoreCommand`. Keep the headers.
      - Skip builds for anything but production, and for commits that don't touch the folder:
        ```json
-       "ignoreCommand": "[ \"$VERCEL_ENV\" != \"production\" ] || git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . || exit 1"
+       "ignoreCommand": "[ \"$VERCEL_ENV\" = \"preview\" ] || git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . || exit 1"
        ```
      - Exit 0 skips the build. This also avoids preview deployments, which would need their own Turnstile hostnames and redirect URLs.
    - **The import against the remote project:**
